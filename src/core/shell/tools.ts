@@ -7,6 +7,7 @@ import type { JSONValue, ToolContext } from "@strands-agents/sdk";
 import { z } from "zod";
 import { getCwd } from "../utils/cwd-context.js";
 import { lookupCommandPath } from "../utils/command-path.js";
+import { buildShellChildEnv } from "./env.js";
 import { getShellJobManager } from "./registry.js";
 import { getTerminalBackend } from "./terminal-backend.js";
 
@@ -328,7 +329,7 @@ async function executeOne(
 
   const child = spawn(cfg.file, cfg.args, {
     cwd,
-    env: process.env,
+    env: buildShellChildEnv(),
     detached: process.platform !== "win32",
     stdio: "pipe",
     windowsHide: cfg.windowsHide ?? false,

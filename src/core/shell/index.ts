@@ -15,6 +15,7 @@ export {
   RING_CAPACITY_BYTES,
   WATCHDOG_MAX_BYTES,
 } from "./output-buffer.js";
+export { buildShellChildEnv } from "./env.js";
 export { ShellJobManager } from "./manager.js";
 export {
   clearShellJobManager,

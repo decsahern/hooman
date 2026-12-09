@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { buildShellChildEnv } from "./env.js";
 import {
   getTerminalBackend,
   type TerminalBackend,
@@ -384,7 +385,7 @@ export class ShellJobManager {
   #startLocal(job: InternalJob, options: ShellJobStartOptions): void {
     const child = spawn(options.command, options.args, {
       cwd: options.cwd,
-      env: process.env,
+      env: buildShellChildEnv(),
       detached: process.platform !== "win32",
       stdio: "pipe",
       windowsHide: true,
