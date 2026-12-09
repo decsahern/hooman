@@ -15,6 +15,7 @@ import Composer from "./components/Composer";
 import PlanEditorView from "./components/PlanEditorView";
 import SettingsEditorView from "./components/SettingsEditorView";
 import OnboardingView from "./components/OnboardingView";
+import HarnessInspectorView from "./components/HarnessInspectorView";
 import { state } from "./store";
 
 export default function App() {
@@ -38,6 +39,9 @@ export default function App() {
           <SessionsPanel />
           <LoadingOverlay />
         </div>
+      </Match>
+      <Match when={state.route === "/harness"}>
+        <HarnessInspectorView />
       </Match>
       <Match when={state.route.startsWith("/plans/")}>
         <PlanEditorView />

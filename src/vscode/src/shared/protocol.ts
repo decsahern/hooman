@@ -4,6 +4,10 @@ import type {
   SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
+  HarnessInspectorAction,
+  HarnessInspectorStateInfo,
+} from "./harness";
+import type {
   ConfigEditorAction,
   ConfigEditorStateInfo,
   McpEditorAction,
@@ -163,6 +167,7 @@ export interface TabInfo {
 export type WebviewRoute =
   | "/"
   | "/chat"
+  | "/harness"
   | `/plans/${string}`
   | `/config/${string}`
   | `/mcp/${string}`
@@ -245,6 +250,7 @@ export type InboundMessage =
   | { type: "configEditorAction"; action: ConfigEditorAction }
   | { type: "mcpEditorAction"; action: McpEditorAction }
   | { type: "skillsViewAction"; action: SkillsViewAction }
+  | { type: "harnessAction"; action: HarnessInspectorAction }
   | {
       type: "validateOnboardingProvider";
       provider: ProviderKind;
@@ -276,6 +282,7 @@ export type OutboundMessage =
   | { type: "configEditorState"; state: ConfigEditorStateInfo }
   | { type: "mcpEditorState"; state: McpEditorStateInfo }
   | { type: "skillsViewState"; state: SkillsViewStateInfo }
+  | { type: "harnessState"; state: HarnessInspectorStateInfo }
   | {
       type: "tabs";
       tabs: TabInfo[];
@@ -306,6 +313,8 @@ export type OutboundMessage =
       requestId: string;
       title: string;
       detail?: string;
+      /** ACP tool kind (e.g. "execute", "edit", "delete", "read") for risk-tier display. */
+      toolKind?: string;
       options: PermissionOptionInfo[];
       /** Agent question (`ask_user`) rather than a tool approval; rendered as a question card. */
       question?: boolean;

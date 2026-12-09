@@ -1,6 +1,6 @@
 import { createEffect, For, Show } from "solid-js";
-import { Loader2, X } from "lucide-solid";
-import { activateTab, closeTab, state } from "../store";
+import { Loader2, Shield, X } from "lucide-solid";
+import { activateTab, closeTab, openHarnessInspector, state } from "../store";
 
 export default function TabStrip() {
   let scroller: HTMLDivElement | undefined;
@@ -83,6 +83,17 @@ export default function TabStrip() {
             }}
           </For>
         </div>
+      </div>
+      <div class="flex shrink-0 items-center border-l border-[var(--vscode-editorGroupHeader-tabsBorder,var(--vscode-panel-border,var(--vscode-widget-border,transparent)))] px-1.5">
+        <button
+          type="button"
+          class="btn btn-ghost h-7 gap-1 px-2 text-[11px]"
+          title="Open harness inspector"
+          onClick={() => openHarnessInspector()}
+        >
+          <Shield size={12} class="shrink-0 text-accent" />
+          <span>Harness</span>
+        </button>
       </div>
     </div>
   );

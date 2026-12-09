@@ -153,6 +153,11 @@
         "icon": "$(history)"
       },
       {
+        "command": "hooman.openHarness",
+        "title": "Hooman: Open harness inspector",
+        "icon": "$(shield)"
+      },
+      {
         "command": "hooman.openConfig",
         "title": "Hooman: Open settings…",
         "icon": "$(gear)"

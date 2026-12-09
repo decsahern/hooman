@@ -29,6 +29,7 @@ import { HoomanSkillsPanel } from "./skills-panel";
 import { HoomanStatusBar } from "./status-bar";
 
 type LauncherAction =
+  | "open-harness"
   | "open-config"
   | "open-mcp"
   | "open-instructions"
@@ -47,6 +48,12 @@ async function ensureTextFile(path: string, scaffold: string): Promise<void> {
 
 async function pickLauncherAction(): Promise<LauncherAction | undefined> {
   const items: Array<vscode.QuickPickItem & { value: LauncherAction }> = [
+    {
+      label: "$(shield) Open harness inspector",
+      description:
+        "Inspect workspace .hooman/ artifacts, memory, policy, hooks, workflows, and packs",
+      value: "open-harness",
+    },
     {
       label: "$(settings-gear) Open Hooman configuration",
       description: "Visual editor for .hooman/config.json",
@@ -192,9 +199,15 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("hooman.pickSession", () => {
       chatView.showSessions();
     }),
+    vscode.commands.registerCommand("hooman.openHarness", () => {
+      chatView.showHarness();
+    }),
     vscode.commands.registerCommand("hooman.openConfig", async () => {
       const action = await pickLauncherAction();
       switch (action) {
+        case "open-harness":
+          chatView.showHarness();
+          return;
         case "open-config":
           await openConfigurationSurface(configEditor);
           return;
@@ -280,6 +293,7 @@ export function activate(context: vscode.ExtensionContext): void {
     pickSession: () => chatView.showSessions(),
     showOutput: () => outputChannel.show(),
     focusChat: () => chatView.focus(),
+    openHarness: () => chatView.showHarness(),
     openConfig: () => void vscode.commands.executeCommand("hooman.openConfig"),
   });
   chatView.setStatusBar(statusBar);

@@ -16,6 +16,7 @@ import {
 import type { HoomanAcpClient } from "./acp-client";
 import { confirmModal } from "./confirm";
 import type { EditTracker } from "./edit-tracker";
+import { loadHarnessInspectorState } from "./harness-loader";
 import {
   completeOnboardingConfig,
   shouldSkipOnboarding,
@@ -24,6 +25,7 @@ import {
 import type { PermissionPrompts } from "./permissions";
 import { isPlanFilePath, openFile, openPlanFile } from "./plan-file";
 import type { HoomanStatusBar } from "./status-bar";
+import type { HarnessInspectorAction } from "./shared/harness";
 import type {
   AttachmentInfo,
   CommandInfo,
@@ -630,6 +632,7 @@ export class HoomanChatViewProvider
     if (this.#view) {
       this.#view.title = this.#sessionTitle;
     }
+    this.#post({ type: "route", route: "/chat" });
     this.#post({
       type: "tabs",
       tabs: this.#tabInfo(),
@@ -775,6 +778,63 @@ export class HoomanChatViewProvider
     void this.#ensureSessionLoaded(sessionId);
   }
 
+  /** Open the Harness Inspector route (`/harness`) and refresh `.hooman/` workspace state. */
+  showHarness(): void {
+    this.focus();
+    this.#post({ type: "route", route: "/harness" });
+    void this.#postHarnessState();
+  }
+
+  async #postHarnessState(): Promise<void> {
+    const workspaceRoot =
+      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ??
+      this.#cwd ??
+      defaultCwd();
+    try {
+      const state = await loadHarnessInspectorState(workspaceRoot);
+      this.#post({ type: "harnessState", state });
+    } catch (error) {
+      this.outputChannel.warn(
+        `[chat-view] failed to load harness inspector state: ${describe(error)}`,
+      );
+    }
+  }
+
+  async #onHarnessAction(action: HarnessInspectorAction): Promise<void> {
+    switch (action.type) {
+      case "refresh":
+        await this.#postHarnessState();
+        return;
+      case "openFile":
+        try {
+          await openFile(vscode.Uri.file(action.path), { preview: false });
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Hooman: could not open ${basename(action.path)} (${describe(error)})`,
+          );
+        }
+        return;
+      case "runInChat": {
+        const text = action.text.trim();
+        this.#post({ type: "route", route: "/chat" });
+        if (!text) {
+          return;
+        }
+        if (!this.#sessionId) {
+          this.newChat();
+        }
+        if (this.#sessionId) {
+          this.#submitOrQueue(this.#sessionId, text, []);
+          this.focus();
+        }
+        return;
+      }
+      case "backToChat":
+        this.#post({ type: "route", route: "/chat" });
+        return;
+    }
+  }
+
   /**
    * Open the custom-rendered Sessions panel inside the webview (an overlay):
    * grouped list of persisted sessions with the ongoing one marked
@@ -782,6 +842,7 @@ export class HoomanChatViewProvider
    */
   showSessions(): void {
     this.focus();
+    this.#post({ type: "route", route: "/chat" });
     this.#sessionsPanelOpen = true;
     this.#post({ type: "showSessions" });
     void this.#postSessions();
@@ -1029,10 +1090,14 @@ export class HoomanChatViewProvider
         return;
       }
       case "newChat":
+        this.#post({ type: "route", route: "/chat" });
         this.newChat();
         return;
       case "forkChat":
         await this.#forkChat();
+        return;
+      case "harnessAction":
+        await this.#onHarnessAction(message.action);
         return;
       case "validateOnboardingProvider":
         await this.#validateOnboardingProvider(message);
@@ -2536,6 +2601,7 @@ export class HoomanChatViewProvider
       detail: isQuestion
         ? detail
         : (detail ?? `Kind: ${request.toolCall.kind ?? "other"}`),
+      toolKind: request.toolCall.kind ?? undefined,
       options: request.options.map((option) => ({
         optionId: option.optionId,
         name: option.name,

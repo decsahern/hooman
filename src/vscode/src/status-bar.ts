@@ -12,6 +12,7 @@ export type StatusBarActions = {
   pickSession(): void;
   showOutput(): void;
   focusChat(): void;
+  openHarness(): void;
   openConfig(): void;
 };
 
@@ -78,6 +79,10 @@ export class HoomanStatusBar implements vscode.Disposable {
       {
         label: "$(history) Open session…",
         action: () => this.actions.pickSession(),
+      },
+      {
+        label: "$(shield) Open harness inspector",
+        action: () => this.actions.openHarness(),
       },
       {
         label: "$(gear) Open settings…",

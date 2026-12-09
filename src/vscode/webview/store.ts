@@ -24,6 +24,10 @@ import type {
   WebviewRoute,
 } from "../src/shared/protocol";
 import type {
+  HarnessInspectorAction,
+  HarnessInspectorStateInfo,
+} from "../src/shared/harness";
+import type {
   ConfigEditorStateInfo,
   McpEditorStateInfo,
   SkillsViewStateInfo,
@@ -89,6 +93,7 @@ export type TranscriptItem =
       id: string;
       title: string;
       detail?: string;
+      toolKind?: string;
       options: PermissionOptionInfo[];
       question?: boolean;
       resolvedNote: string | null;
@@ -149,6 +154,8 @@ interface State {
   configEditorView: ConfigEditorStateInfo | null;
   mcpEditorView: McpEditorStateInfo | null;
   skillsView: SkillsViewStateInfo | null;
+  harnessView: HarnessInspectorStateInfo | null;
+  harnessLoading: boolean;
   activeSessionId: string | null;
   tabs: TabInfo[];
   sessions: Record<string, SessionUiState>;
@@ -202,6 +209,8 @@ const [state, setState] = createStore<State>({
   configEditorView: null,
   mcpEditorView: null,
   skillsView: null,
+  harnessView: null,
+  harnessLoading: false,
   activeSessionId: null,
   tabs: [],
   sessions: {},
@@ -738,6 +747,7 @@ function showPermission(
     id: msg.requestId,
     title: msg.title,
     detail: msg.detail,
+    toolKind: msg.toolKind,
     options: msg.options,
     question: msg.question,
     resolvedNote: null,
@@ -882,6 +892,9 @@ onHostMessage((msg) => {
       break;
     case "skillsViewState":
       setState("skillsView", msg.state);
+      break;
+    case "harnessState":
+      setState({ harnessView: msg.state, harnessLoading: false });
       break;
     case "configOptions":
       ensureSession(msg.sessionId);
@@ -1256,6 +1269,48 @@ export function sendSkillsViewAction(
   action: import("../src/shared/settings").SkillsViewAction,
 ): void {
   post({ type: "skillsViewAction", action });
+}
+
+export function openHarnessInspector(): void {
+  setState({ route: "/harness", harnessLoading: true });
+  post({ type: "harnessAction", action: { type: "refresh" } });
+}
+
+export function sendHarnessAction(action: HarnessInspectorAction): void {
+  if (action.type === "backToChat") {
+    setState("route", "/chat");
+    post({ type: "harnessAction", action });
+    return;
+  }
+  if (action.type === "refresh") {
+    setState("harnessLoading", true);
+    post({ type: "harnessAction", action });
+    return;
+  }
+  if (action.type === "runInChat") {
+    const trimmed = action.text.trim();
+    setState("route", "/chat");
+    if (!trimmed) {
+      return;
+    }
+    const sessionId = activeSessionId();
+    if (sessionId) {
+      ensureSession(sessionId);
+      const session = activeSession();
+      if (!session.busy) {
+        addUserMessage(sessionId, trimmed);
+      }
+      requestStickToBottom();
+      post({ type: "prompt", sessionId, text: trimmed });
+      return;
+    }
+    post({
+      type: "harnessAction",
+      action: { type: "runInChat", text: trimmed },
+    });
+    return;
+  }
+  post({ type: "harnessAction", action });
 }
 
 export function setConfigOption(
