@@ -15,6 +15,14 @@ import {
   isLedgerEnabled,
   resolveDailyBudgetUsd,
 } from "../core/governance/index.js";
+import { KnowledgeStore } from "../core/knowledge/index.js";
+import {
+  loadOAuthTokens,
+  SyncEngine,
+  syncStateJsonPath,
+  type ScheduledSyncHandle,
+} from "../core/sync/index.js";
+import { knowledgeDbPath } from "../core/utils/paths.js";
 import { HOOMAN_CHANNEL } from "../core/mcp/index.js";
 import type {
   ChannelMessage,
@@ -486,6 +494,72 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     );
   }
 
+  // Optional scheduled background sync when OAuth connections exist or HOOMAN_SYNC_INTERVAL_MS is set
+  let scheduledSync: ScheduledSyncHandle | null = null;
+  let syncKnowledgeStore: KnowledgeStore | null = null;
+  const rawSyncInterval = process.env.HOOMAN_SYNC_INTERVAL_MS?.trim();
+  const syncExplicitlyDisabled =
+    rawSyncInterval === "0" ||
+    rawSyncInterval?.toLowerCase() === "false" ||
+    rawSyncInterval?.toLowerCase() === "off";
+  if (!syncExplicitlyDisabled) {
+    const parsedInterval = rawSyncInterval
+      ? Number.parseInt(rawSyncInterval, 10)
+      : NaN;
+    const hasExplicitInterval =
+      Number.isFinite(parsedInterval) && parsedInterval > 0;
+    const hasOAuthConnections =
+      Object.keys(loadOAuthTokens()).length > 0 ||
+      Boolean(
+        process.env.NANGO_SECRET_KEY?.trim() &&
+        process.env.NANGO_PROVIDER_CONFIG_KEY?.trim() &&
+        process.env.NANGO_CONNECTION_ID?.trim(),
+      );
+    if (hasExplicitInterval || hasOAuthConnections) {
+      const intervalMs = hasExplicitInterval ? parsedInterval : 15 * 60 * 1000;
+      try {
+        syncKnowledgeStore = new KnowledgeStore(
+          knowledgeDbPath("project", options.cwd),
+        );
+        const syncEngine = new SyncEngine({
+          store: syncKnowledgeStore,
+          statePath: syncStateJsonPath(options.cwd),
+        });
+        scheduledSync = syncEngine.startScheduledSync({
+          intervalMs,
+          runImmediately: false,
+          onResult: (results) => {
+            if (results.length === 0) {
+              return;
+            }
+            const totalItems = results.reduce(
+              (sum, r) => sum + r.itemsSynced,
+              0,
+            );
+            const failed = results.filter((r) => !r.ok).length;
+            debug(
+              `background sync cycle completed: ${totalItems} item(s) across ${results.length} adapter(s)${failed > 0 ? `, ${failed} error(s)` : ""}`,
+            );
+          },
+          onError: (err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            debug(`background sync cycle error: ${msg}`);
+          },
+        });
+        debug(`started background sync loop (interval=${intervalMs}ms)`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        debug(`failed to start background sync loop: ${msg}`);
+        try {
+          syncKnowledgeStore?.close();
+        } catch {
+          // ignore
+        }
+        syncKnowledgeStore = null;
+      }
+    }
+  }
+
   const stopper = new Promise<void>((resolve) => {
     const shutdown = () => resolve();
     process.once("SIGINT", shutdown);
@@ -502,6 +576,16 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     }
     if (harnessMetricsTimer) {
       clearInterval(harnessMetricsTimer);
+    }
+    if (scheduledSync) {
+      scheduledSync.stop();
+    }
+    if (syncKnowledgeStore) {
+      try {
+        syncKnowledgeStore.close();
+      } catch {
+        // ignore
+      }
     }
     if (webhookServer) {
       await webhookServer.close();

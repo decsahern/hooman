@@ -436,6 +436,7 @@ export * from "./core/governance/index.js";
 export * from "./core/evals/index.js";
 export * from "./core/commands/index.js";
 export * from "./core/connectors/index.js";
+export * from "./core/sync/index.js";
 export * from "./core/chief-of-staff/index.js";
 export * from "./console/index.js";
 export * from "./desktop/index.js";

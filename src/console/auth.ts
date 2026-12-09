@@ -93,14 +93,15 @@ export function requiredRoleForRequest(
 ): CockpitRole | null {
   const upperMethod = method.toUpperCase();
 
-  // Static UI & auth endpoints are handled without pre-auth gating
+  // Static UI, auth endpoints, and CSRF-state-protected OAuth callback
   if (
     pathname === "/" ||
     pathname === "/manifest.json" ||
     pathname === "/icon.svg" ||
     pathname === "/api/auth/me" ||
     pathname === "/api/auth/login" ||
-    pathname === "/api/auth/logout"
+    pathname === "/api/auth/logout" ||
+    (upperMethod === "GET" && pathname === "/api/sync/oauth/callback")
   ) {
     return null;
   }
@@ -108,7 +109,8 @@ export function requiredRoleForRequest(
   if (upperMethod === "POST") {
     if (
       pathname === "/api/connectors/configure" ||
-      pathname === "/api/setup/save"
+      pathname === "/api/setup/save" ||
+      pathname === "/api/sync/oauth/start"
     ) {
       return "admin";
     }
@@ -123,7 +125,8 @@ export function requiredRoleForRequest(
       pathname === "/api/chief-of-staff/morning-brief" ||
       pathname === "/api/chief-of-staff/meeting-writeback" ||
       pathname === "/api/chief-of-staff/deliver" ||
-      pathname === "/api/knowledge/flag"
+      pathname === "/api/knowledge/flag" ||
+      pathname === "/api/sync/run"
     ) {
       return "operator";
     }

@@ -928,6 +928,138 @@ knowledge
     await startKnowledgeMcpServer();
   });
 
+const syncCmd = program
+  .command("sync")
+  .description(
+    "Inspect OAuth connector status and run incremental background knowledge sync.",
+  );
+
+syncCmd
+  .command("status")
+  .description("Show OAuth provider connection status and sync watermarks.")
+  .option("--json", "Output raw JSON.", false)
+  .action(async (options: { json: boolean }) => {
+    const {
+      BUILT_IN_SYNC_ADAPTERS,
+      listOAuthProviderStatuses,
+      loadSyncState,
+      syncStateJsonPath,
+    } = await import("./core/sync/index.js");
+    const providers = listOAuthProviderStatuses();
+    const state = loadSyncState(syncStateJsonPath(process.cwd()));
+    const adapters = BUILT_IN_SYNC_ADAPTERS.map((adapter) => ({
+      id: adapter.id,
+      providerId: adapter.providerId,
+      label: adapter.label,
+      watermark: state.connectors[adapter.id] ?? null,
+    }));
+    if (options.json) {
+      console.log(JSON.stringify({ providers, adapters, state }, null, 2));
+      finalizeExit(0);
+      return;
+    }
+    console.log("OAuth providers:");
+    for (const p of providers) {
+      const stateLabel = p.connected
+        ? p.expired
+          ? "expired"
+          : "connected"
+        : p.configured
+          ? "ready"
+          : `missing ${p.missingEnvVars.join(", ")}`;
+      console.log(`  ${p.providerId}\t${p.name}\t${stateLabel}`);
+    }
+    console.log("Sync adapters:");
+    for (const a of adapters) {
+      const wm = a.watermark;
+      const summary = wm?.lastError
+        ? `error: ${wm.lastError}`
+        : wm?.lastSyncedAt
+          ? `last=${wm.lastSyncedAt} items=${wm.itemsSynced}`
+          : "never synced";
+      console.log(`  ${a.id}\t${a.providerId}\t${summary}`);
+    }
+    finalizeExit(0);
+  });
+
+syncCmd
+  .command("run")
+  .description("Run incremental sync for connected OAuth connectors.")
+  .option("--adapter <id>", "Run a specific sync adapter id.")
+  .option("--provider <id>", "Run adapters for a specific OAuth provider id.")
+  .option("--limit <count>", "Maximum items to fetch per adapter.")
+  .option("--reset-cursor", "Ignore saved cursor and run a full sync.", false)
+  .option("--json", "Output raw JSON.", false)
+  .action(
+    async (options: {
+      adapter?: string;
+      provider?: string;
+      limit?: string;
+      resetCursor: boolean;
+      json: boolean;
+    }) => {
+      const { KnowledgeStore } = await import("./core/knowledge/index.js");
+      const { knowledgeDbPath } = await import("./core/utils/paths.js");
+      const { SyncEngine, syncStateJsonPath } =
+        await import("./core/sync/index.js");
+      const cwd = process.cwd();
+      const parsedLimit = options.limit
+        ? Number.parseInt(options.limit, 10)
+        : undefined;
+      const limit =
+        parsedLimit !== undefined &&
+        Number.isFinite(parsedLimit) &&
+        parsedLimit > 0
+          ? parsedLimit
+          : undefined;
+      const store = new KnowledgeStore(knowledgeDbPath("project", cwd));
+      try {
+        const engine = new SyncEngine({
+          store,
+          statePath: syncStateJsonPath(cwd),
+        });
+        const results = options.adapter?.trim()
+          ? [
+              await engine.syncConnector(options.adapter.trim(), {
+                ...(limit !== undefined ? { limit } : {}),
+                resetCursor: Boolean(options.resetCursor),
+              }),
+            ]
+          : await engine.syncAllConnected({
+              ...(options.provider?.trim()
+                ? {
+                    adapterIds: engine
+                      .listAdapters()
+                      .filter((a) => a.providerId === options.provider?.trim())
+                      .map((a) => a.id),
+                  }
+                : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            });
+        if (options.json) {
+          console.log(
+            JSON.stringify(
+              { ok: results.every((r) => r.ok), results },
+              null,
+              2,
+            ),
+          );
+        } else if (results.length === 0) {
+          console.log("No connected OAuth providers to sync.");
+        } else {
+          for (const r of results) {
+            console.log(
+              `${r.ok ? "ok" : "FAIL"}\t${r.adapterId}\titems=${r.itemsSynced}${r.error ? `\t${r.error}` : ""}`,
+            );
+          }
+        }
+        finalizeExit(results.every((r) => r.ok) ? 0 : 1);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
 const workflowCmd = program
   .command("workflow")
   .description("List and run declarative workflows under .hooman/workflows/.");

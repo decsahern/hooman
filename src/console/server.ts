@@ -15,9 +15,23 @@ import {
 } from "../core/connectors/index.js";
 import { ExecutionLedger } from "../core/governance/index.js";
 import { loadEffectiveHooks } from "../core/hooks/index.js";
-import { KnowledgeStore } from "../core/knowledge/index.js";
+import {
+  KnowledgeStore,
+  type KnowledgeViewerContext,
+} from "../core/knowledge/index.js";
 import { listInstalledPacks } from "../core/packs/index.js";
 import { loadEffectivePolicy } from "../core/policy/index.js";
+import {
+  BUILT_IN_SYNC_ADAPTERS,
+  completeOAuthCallback,
+  getOAuthProvider,
+  listOAuthProviderStatuses,
+  loadSyncState,
+  oauthTokensPath,
+  startOAuthFlow,
+  SyncEngine,
+  syncStateJsonPath,
+} from "../core/sync/index.js";
 import {
   knowledgeDbPath,
   ledgerDbPath,
@@ -84,6 +98,46 @@ function isSecureRequest(req: IncomingMessage): boolean {
   return first?.split(",")[0]?.trim().toLowerCase() === "https";
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderOAuthCallbackHtml(input: {
+  ok: boolean;
+  title: string;
+  message: string;
+}): string {
+  const accent = input.ok ? "#8ec06c" : "#ee4c58";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(input.title)} — Hooman Cockpit</title>
+  <style>
+    body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: #0f1419; color: #eef3f7; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; }
+    .card { max-width: 420px; width: 100%; background: #161d24; border: 1px solid #27323d; border-radius: 6px; padding: 20px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; border: 1px solid ${accent}; color: ${accent}; margin-bottom: 10px; }
+    h1 { font-size: 16px; margin: 0 0 8px; }
+    p { font-size: 13px; color: #9ba5a8; margin: 0 0 16px; }
+    a { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 6px; background: #0091cd; color: #fff; text-decoration: none; font-size: 12px; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">${input.ok ? "Connected" : "OAuth error"}</span>
+    <h1>${escapeHtml(input.title)}</h1>
+    <p>${escapeHtml(input.message)}</p>
+    <a href="/?tab=connectors">Return to Hooman Cockpit</a>
+  </div>
+</body>
+</html>`;
+}
+
 export type DeliverDigestInput = {
   channel: "slack" | "teams" | "email";
   webhookUrl: string;
@@ -121,6 +175,12 @@ export type ConsoleServerOptions = {
   runChatTurn?: (input: { message: string; mode: string }) => Promise<string>;
   /** Optional digest delivery handler for `POST /api/chief-of-staff/deliver`. */
   deliverDigest?: DeliverDigestFn;
+  /** Optional OAuth token vault path override (defaults to `~/.hooman/oauth-tokens.json`). */
+  oauthVaultPath?: string;
+  /** Optional sync state file path override (defaults to `<cwd>/.hooman/sync-state.json`). */
+  syncStatePath?: string;
+  /** Optional custom fetch implementation for OAuth callback & SyncEngine (useful in tests). */
+  syncFetchImpl?: typeof fetch;
 };
 
 /**
@@ -135,6 +195,8 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
   const lPath = options.ledgerDb ?? ledgerDbPath();
   const aDir = options.artifactsDir ?? localArtifactsPath(cwd);
   const mcpPath = options.mcpConfigPath ?? mcpJsonPath();
+  const vaultPath = options.oauthVaultPath ?? oauthTokensPath();
+  const syncStatePath = options.syncStatePath ?? syncStateJsonPath(cwd);
   const inbox = options.approvalInbox ?? new ApprovalInbox({ ledgerDb: lPath });
   const auth = createConsoleAuth({
     cwd,
@@ -213,9 +275,9 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
     }
 
     // Enterprise auth & RBAC gate (no-op when auth is disabled on localhost)
+    const principal = auth.authenticate(req);
     const requiredRole = requiredRoleForRequest(method, url.pathname);
     if (requiredRole) {
-      const principal = auth.authenticate(req);
       if (!principal) {
         sendJson(res, 401, {
           error: "Authentication required",
@@ -232,6 +294,15 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
         return;
       }
     }
+
+    const viewer: KnowledgeViewerContext | undefined =
+      auth.enabled && principal
+        ? {
+            actor: principal.email ?? principal.id,
+            role: principal.role,
+            isAdmin: principal.role === "admin",
+          }
+        : undefined;
 
     if (method === "GET" && url.pathname === "/api/setup/status") {
       sendJson(
@@ -292,7 +363,10 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
         const hooks = loadEffectiveHooks({ cwd });
         const todaySpend = ledger.spendForDay({});
         const recentEvents = ledger.query({ limit: 25 });
-        const knowledgeCount = kStore.listRecords({ limit: 5000 }).length;
+        const knowledgeCount = kStore.listRecords({
+          limit: 5000,
+          viewer,
+        }).length;
         const artifactCount = artifacts.list({ limit: 5000 }).length;
         sendJson(res, 200, {
           todaySpend,
@@ -329,7 +403,7 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       }
       const kStore = new KnowledgeStore(kPath);
       try {
-        const search = kStore.search(message, { limit: 5 });
+        const search = kStore.search(message, { limit: 5, viewer });
         if (!search.grounded || search.hits.length === 0) {
           sendJson(res, 200, {
             mode,
@@ -489,13 +563,55 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
     }
 
     if (method === "GET" && url.pathname === "/api/knowledge") {
+      const slug = url.searchParams.get("slug")?.trim() ?? "";
       const q = url.searchParams.get("q")?.trim() ?? "";
       const kStore = new KnowledgeStore(kPath);
       try {
+        if (slug) {
+          const entity = kStore.getEntity(slug, viewer);
+          sendJson(res, 200, {
+            entity,
+            records: entity ? [entity] : [],
+          });
+          return;
+        }
         const records = q
-          ? kStore.search(q, { limit: 25 }).hits.map((h) => h.record)
-          : kStore.listRecords({ limit: 100 });
+          ? kStore.search(q, { limit: 25, viewer }).hits.map((h) => h.record)
+          : kStore.listRecords({ limit: 100, viewer });
         sendJson(res, 200, { records });
+      } finally {
+        kStore.close();
+      }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/knowledge/entity") {
+      const slug = url.searchParams.get("slug")?.trim() ?? "";
+      if (!slug) {
+        sendJson(res, 400, { error: "slug is required" });
+        return;
+      }
+      const includeTimeline = url.searchParams.get("timeline") === "1";
+      const kStore = new KnowledgeStore(kPath);
+      try {
+        if (includeTimeline) {
+          const result = kStore.getEntityWithTimeline(slug, viewer);
+          if (!result) {
+            sendJson(res, 404, { error: "Entity not found" });
+            return;
+          }
+          sendJson(res, 200, {
+            entity: result.record,
+            timeline: result.timeline,
+          });
+          return;
+        }
+        const entity = kStore.getEntity(slug, viewer);
+        if (!entity) {
+          sendJson(res, 404, { error: "Entity not found" });
+          return;
+        }
+        sendJson(res, 200, { entity });
       } finally {
         kStore.close();
       }
@@ -513,7 +629,12 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       }
       const kStore = new KnowledgeStore(kPath);
       try {
-        const updated = kStore.flagWrong(recordId, "console-user", reason);
+        if (viewer && !kStore.getRecord(recordId, viewer)) {
+          sendJson(res, 404, { record: null, error: "Record not found" });
+          return;
+        }
+        const actor = principal?.email ?? principal?.id ?? "console-user";
+        const updated = kStore.flagWrong(recordId, actor, reason);
         sendJson(res, updated ? 200 : 404, { record: updated });
       } finally {
         kStore.close();
@@ -534,10 +655,15 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       }
       const kStore = new KnowledgeStore(kPath);
       try {
+        if (viewer && !kStore.getRecord(recordId, viewer)) {
+          sendJson(res, 404, { record: null, error: "Record not found" });
+          return;
+        }
+        const actor = principal?.email ?? principal?.id ?? "console-owner";
         const record = kStore.confirmCorrection({
           recordId,
           correctedTruth,
-          actor: "console-owner",
+          actor,
           authority: "owner",
         });
         sendJson(res, 200, { record });
@@ -584,6 +710,231 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
         sendJson(res, 400, {
           error: err instanceof Error ? err.message : String(err),
         });
+      }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/sync/status") {
+      const providers = listOAuthProviderStatuses({ vaultPath });
+      const state = loadSyncState(syncStatePath);
+      const adapters = BUILT_IN_SYNC_ADAPTERS.map((adapter) => ({
+        id: adapter.id,
+        providerId: adapter.providerId,
+        label: adapter.label,
+        watermark: state.connectors[adapter.id] ?? null,
+      }));
+      sendJson(res, 200, {
+        providers,
+        adapters,
+        state,
+      });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/sync/oauth/start") {
+      const body = await readJsonBody(req);
+      const rawProviderId =
+        typeof body.providerId === "string" ? body.providerId.trim() : "";
+      const provider = getOAuthProvider(rawProviderId);
+      if (!provider) {
+        sendJson(res, 400, {
+          ok: false,
+          error: `Unknown OAuth provider "${rawProviderId}".`,
+        });
+        return;
+      }
+      const proto = isSecureRequest(req) ? "https" : "http";
+      const hostHeader =
+        req.headers.host ||
+        `${options.host ?? "127.0.0.1"}:${options.port ?? 4173}`;
+      const redirectUri =
+        typeof body.redirectUri === "string" && body.redirectUri.trim()
+          ? body.redirectUri.trim()
+          : `${proto}://${hostHeader}/api/sync/oauth/callback`;
+      const clientId =
+        typeof body.clientId === "string" && body.clientId.trim()
+          ? body.clientId.trim()
+          : undefined;
+      const scopes = Array.isArray(body.scopes)
+        ? body.scopes.filter((s): s is string => typeof s === "string")
+        : undefined;
+      const authorizationUrl =
+        typeof body.authorizationUrl === "string" &&
+        body.authorizationUrl.trim()
+          ? body.authorizationUrl.trim()
+          : undefined;
+      const tokenUrl =
+        typeof body.tokenUrl === "string" && body.tokenUrl.trim()
+          ? body.tokenUrl.trim()
+          : undefined;
+      try {
+        const flow = startOAuthFlow({
+          providerId: provider.id,
+          redirectUri,
+          ...(clientId ? { clientId } : {}),
+          ...(scopes && scopes.length > 0 ? { scopes } : {}),
+          ...(authorizationUrl ? { authorizationUrl } : {}),
+          ...(tokenUrl ? { tokenUrl } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...flow });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/sync/oauth/callback") {
+      const wantsHtml =
+        (req.headers.accept ?? "").includes("text/html") &&
+        url.searchParams.get("format") !== "json";
+      const oauthError = url.searchParams.get("error")?.trim();
+      if (oauthError) {
+        const desc =
+          url.searchParams.get("error_description")?.trim() || oauthError;
+        if (wantsHtml) {
+          res.writeHead(400, { "content-type": "text/html; charset=utf-8" });
+          res.end(
+            renderOAuthCallbackHtml({
+              ok: false,
+              title: "Authorization cancelled",
+              message: desc,
+            }),
+          );
+        } else {
+          sendJson(res, 400, { ok: false, error: desc });
+        }
+        return;
+      }
+
+      const state = url.searchParams.get("state")?.trim() ?? "";
+      const code = url.searchParams.get("code")?.trim() ?? "";
+      if (!state || !code) {
+        const msg = "Missing required OAuth callback parameters (state, code).";
+        if (wantsHtml) {
+          res.writeHead(400, { "content-type": "text/html; charset=utf-8" });
+          res.end(
+            renderOAuthCallbackHtml({
+              ok: false,
+              title: "Invalid OAuth callback",
+              message: msg,
+            }),
+          );
+        } else {
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+
+      try {
+        const token = await completeOAuthCallback({
+          state,
+          code,
+          vaultPath,
+          ...(options.syncFetchImpl
+            ? { fetchImpl: options.syncFetchImpl }
+            : {}),
+        });
+        if (wantsHtml) {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+          res.end(
+            renderOAuthCallbackHtml({
+              ok: true,
+              title: `Connected ${token.providerId}`,
+              message:
+                "OAuth credentials were saved locally to your Hooman vault. You can close this tab or return to Connectors to run a sync.",
+            }),
+          );
+        } else {
+          sendJson(res, 200, {
+            ok: true,
+            providerId: token.providerId,
+            scopes: token.scopes,
+            ...(token.accountLabel ? { accountLabel: token.accountLabel } : {}),
+            ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
+            updatedAt: token.updatedAt,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (wantsHtml) {
+          res.writeHead(400, { "content-type": "text/html; charset=utf-8" });
+          res.end(
+            renderOAuthCallbackHtml({
+              ok: false,
+              title: "OAuth connection failed",
+              message: msg,
+            }),
+          );
+        } else {
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+      }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/sync/run") {
+      const body = await readJsonBody(req);
+      const adapterId =
+        typeof body.adapterId === "string" && body.adapterId.trim()
+          ? body.adapterId.trim()
+          : undefined;
+      const providerId =
+        typeof body.providerId === "string" && body.providerId.trim()
+          ? body.providerId.trim()
+          : undefined;
+      const adapterIds = Array.isArray(body.adapterIds)
+        ? body.adapterIds.filter((id): id is string => typeof id === "string")
+        : undefined;
+      const limit =
+        typeof body.limit === "number" &&
+        Number.isFinite(body.limit) &&
+        body.limit > 0
+          ? Math.floor(body.limit)
+          : undefined;
+      const resetCursor = body.resetCursor === true;
+
+      const kStore = new KnowledgeStore(kPath);
+      try {
+        const engine = new SyncEngine({
+          store: kStore,
+          statePath: syncStatePath,
+          vaultPath,
+          ...(options.syncFetchImpl
+            ? { fetchImpl: options.syncFetchImpl }
+            : {}),
+        });
+        let results;
+        if (adapterId) {
+          results = [
+            await engine.syncConnector(adapterId, {
+              ...(limit !== undefined ? { limit } : {}),
+              resetCursor,
+            }),
+          ];
+        } else {
+          const targetAdapterIds = providerId
+            ? engine
+                .listAdapters()
+                .filter((a) => a.providerId === providerId)
+                .map((a) => a.id)
+            : adapterIds;
+          results = await engine.syncAllConnected({
+            ...(targetAdapterIds && targetAdapterIds.length > 0
+              ? { adapterIds: targetAdapterIds }
+              : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          });
+        }
+        sendJson(res, 200, {
+          ok: results.every((r) => r.ok),
+          results,
+          syncedAt: new Date().toISOString(),
+        });
+      } finally {
+        kStore.close();
       }
       return;
     }

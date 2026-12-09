@@ -5,6 +5,7 @@ import type {
   KnowledgeEntityType,
   KnowledgeRecordInput,
   KnowledgeScope,
+  RecordVisibility,
 } from "../knowledge/schema.js";
 import { getCwd } from "../utils/cwd-context.js";
 import { APP_FOLDER } from "../utils/paths.js";
@@ -17,7 +18,7 @@ import {
   type OAuthProviderId,
 } from "./oauth.js";
 
-export type SyncVisibility = "org" | "role" | "restricted";
+export type SyncVisibility = RecordVisibility;
 
 export type SyncItem = {
   externalId: string;

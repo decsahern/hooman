@@ -150,6 +150,7 @@ export function renderConsoleHtml(): string {
     }
     .pill.confirmed, .pill.allowed, .pill.connected { color: var(--success); border-color: var(--success); }
     .pill.candidate, .pill.pending { color: var(--warning); border-color: var(--warning); }
+    .pill.error, .pill.restricted { color: var(--error); border-color: var(--error); }
     .pill.superseded, .pill.denied { color: var(--muted); }
     .list { display: flex; flex-direction: column; gap: 10px; }
     .chat-box { max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
@@ -804,6 +805,7 @@ export function renderConsoleHtml(): string {
                   <span class="pill">\${esc(r.type)}</span>
                   <span class="pill \${esc(r.status)}">\${esc(r.status)}</span>
                   <span class="pill">\${esc(r.authority)}</span>
+                  \${r.visibility && r.visibility !== "org" ? "<span class='pill " + esc(r.visibility) + "'>" + esc(r.visibility) + "</span>" : ""}
                   <strong>\${esc(r.title)}</strong>
                 </div>
                 <div style="display:flex;gap:6px;">
@@ -836,8 +838,53 @@ export function renderConsoleHtml(): string {
             </div>
           \`).join("") || "<div class='card'>No durable artifacts saved yet.</div>"}</div>\`;
       } else if (currentTab === "connectors") {
-        const { data } = await api("/api/connectors");
+        const [{ data }, { data: syncData }] = await Promise.all([
+          api("/api/connectors"),
+          api("/api/sync/status"),
+        ]);
+        const oauthProviders = syncData.providers || [];
+        const syncAdapters = syncData.adapters || [];
         root.innerHTML = \`
+          <div class="card" style="margin-bottom:14px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">1-click OAuth &amp; background sync</div>
+                <div style="font-size:12px;color:var(--muted);">Connect Google Workspace, Microsoft 365, Slack, HubSpot, or Nango bridge to sync company knowledge with mirrored ACLs.</div>
+              </div>
+              <button class="btn btn-primary" onclick="runSyncNow()">Sync now</button>
+            </div>
+            <div class="grid" style="margin-bottom:0;">\${oauthProviders.map(p => {
+              const matching = syncAdapters.filter(a => a.providerId === p.providerId);
+              const latestWatermark = matching.map(a => a.watermark).filter(Boolean).sort((a, b) => String(b.lastSyncedAt || b.lastAttemptAt || "").localeCompare(String(a.lastSyncedAt || a.lastAttemptAt || "")))[0];
+              const totalSynced = matching.reduce((sum, a) => sum + Number(a.watermark?.itemsSynced || 0), 0);
+              const statusClass = p.connected ? (p.expired ? "pending" : "connected") : "pending";
+              const statusText = p.connected ? (p.expired ? "Token expired" : "Connected") : (p.configured ? "Ready" : "Needs credentials");
+              const syncBadge = latestWatermark?.lastError
+                ? "<span class='pill error'>Sync error</span>"
+                : latestWatermark?.lastSyncedAt
+                  ? "<span class='pill connected'>Last synced " + esc(latestWatermark.lastSyncedAt.slice(0, 16).replace("T", " ")) + " (" + totalSynced + ")</span>"
+                  : "<span class='pill'>Never synced</span>";
+              return \`
+              <div class="card" style="background:var(--bg);padding:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong style="font-size:13px;">\${esc(p.name)}</strong>
+                  <span class="pill \${statusClass}">\${statusText}</span>
+                </div>
+                <p style="font-size:11.5px;color:var(--muted);margin:6px 0 8px;">\${esc(p.description)}</p>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;">
+                  \${syncBadge}
+                  \${p.accountLabel ? "<span class='pill'>" + esc(p.accountLabel) + "</span>" : ""}
+                </div>
+                \${p.missingEnvVars && p.missingEnvVars.length > 0 ? "<div class='label' style='margin-bottom:8px;'>Set " + esc(p.missingEnvVars.join(", ")) + "</div>" : ""}
+                \${latestWatermark?.lastError ? "<div class='label' style='color:var(--error);margin-bottom:8px;'>" + esc(latestWatermark.lastError) + "</div>" : ""}
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  \${p.kind === "oauth2" ? "<button class='btn btn-primary' onclick='startOAuthConnect(\\"" + esc(p.providerId) + "\\")'>" + (p.connected ? "Reconnect" : "Connect") + "</button>" : ""}
+                  \${p.connected ? "<button class='btn' onclick='runSyncNow(\\"" + esc(p.providerId) + "\\")'>Sync now</button>" : ""}
+                </div>
+              </div>\`;
+            }).join("")}</div>
+          </div>
+          <div class="label" style="margin-bottom:8px;">MCP tool connectors</div>
           <div class="grid">\${(data.connectors || []).map(c => \`
             <div class="card">
               <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -1001,6 +1048,47 @@ export function renderConsoleHtml(): string {
       }
     }
 
+    async function startOAuthConnect(providerId) {
+      const { ok, data } = await api("/api/sync/oauth/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ providerId }),
+      });
+      if (!ok || !data.ok || !data.authorizationUrl) {
+        showNotice(data.error || "Could not start OAuth connection.", "error");
+        return;
+      }
+      window.open(data.authorizationUrl, "_blank", "noopener,noreferrer");
+      showNotice("Opened " + providerId + " authorization in a new tab. Complete sign-in and refresh.", "info");
+    }
+
+    async function runSyncNow(providerId) {
+      showNotice("Running background sync...", "info");
+      const { ok, data } = await api("/api/sync/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(providerId ? { providerId } : {}),
+      });
+      if (!ok) {
+        showNotice(data.error || "Sync failed.", "error");
+        return;
+      }
+      const results = data.results || [];
+      if (results.length === 0) {
+        showNotice("No connected OAuth providers to sync yet.", "info");
+      } else {
+        const total = results.reduce((sum, r) => sum + Number(r.itemsSynced || 0), 0);
+        const failed = results.filter(r => !r.ok).length;
+        showNotice(
+          failed > 0
+            ? "Synced " + total + " item(s) with " + failed + " connector error(s)."
+            : "Synced " + total + " item(s) across " + results.length + " connector(s).",
+          failed > 0 ? "error" : "success",
+        );
+      }
+      render();
+    }
+
     async function flagWrong(id) {
       const reason = prompt("What is wrong with this entry?");
       if (!reason) return;
@@ -1016,6 +1104,12 @@ export function renderConsoleHtml(): string {
     }
 
     async function bootstrap() {
+      const params = new URLSearchParams(window.location.search);
+      const initialTab = params.get("tab");
+      if (initialTab && document.querySelector(".tab[data-tab='" + initialTab + "']")) {
+        currentTab = initialTab;
+        document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === currentTab));
+      }
       const res = await fetch("/api/auth/me");
       authState = await res.json();
       renderAuthGate();
