@@ -13,13 +13,16 @@ import {
   checkConnectorStatuses,
   saveConnectorToMcpConfig,
 } from "../core/connectors/index.js";
-import { ExecutionLedger } from "../core/governance/index.js";
-import { loadEffectiveHooks } from "../core/hooks/index.js";
+import {
+  ExecutionLedger,
+  generateAutoCompoundProposals,
+} from "../core/governance/index.js";
+import { getGitHooksStatus, loadEffectiveHooks } from "../core/hooks/index.js";
 import {
   KnowledgeStore,
   type KnowledgeViewerContext,
 } from "../core/knowledge/index.js";
-import { listInstalledPacks } from "../core/packs/index.js";
+import { checkPackFreshness, listInstalledPacks } from "../core/packs/index.js";
 import { loadEffectivePolicy } from "../core/policy/index.js";
 import {
   BUILT_IN_SYNC_ADAPTERS,
@@ -582,6 +585,139 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       } finally {
         kStore.close();
       }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/knowledge/graph") {
+      const q =
+        url.searchParams.get("q")?.trim() ||
+        url.searchParams.get("id")?.trim() ||
+        "";
+      if (!q) {
+        sendJson(res, 400, { error: "q is required" });
+        return;
+      }
+      const rawDepth = url.searchParams.get("depth");
+      const parsedDepth = rawDepth ? Number.parseInt(rawDepth, 10) : 2;
+      const depth =
+        Number.isFinite(parsedDepth) && parsedDepth >= 0 ? parsedDepth : 2;
+      const rawLimit = url.searchParams.get("limit");
+      const parsedLimit = rawLimit ? Number.parseInt(rawLimit, 10) : undefined;
+      const limit =
+        parsedLimit !== undefined &&
+        Number.isFinite(parsedLimit) &&
+        parsedLimit > 0
+          ? parsedLimit
+          : undefined;
+      const kStore = new KnowledgeStore(kPath);
+      try {
+        const graph = kStore.getEntityGraph(q, {
+          depth,
+          ...(limit !== undefined ? { limit } : {}),
+          viewer,
+        });
+        sendJson(res, 200, {
+          graph,
+          root: graph.root,
+          nodes: graph.nodes,
+          edges: graph.edges,
+        });
+      } finally {
+        kStore.close();
+      }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/automations/status") {
+      const gitHooks = getGitHooksStatus({ cwd });
+      const packs = checkPackFreshness({ cwd });
+      const compoundProposals = generateAutoCompoundProposals({
+        ledgerDb: lPath,
+        sinceDays: 14,
+        minOccurrences: 2,
+        limit: 10,
+      });
+      sendJson(res, 200, {
+        gitHooks,
+        packs,
+        compoundProposals,
+      });
+      return;
+    }
+
+    if (
+      method === "POST" &&
+      url.pathname === "/api/automations/compound-queue"
+    ) {
+      const body = await readJsonBody(req);
+      const rawLimit = body.limit;
+      const limit =
+        typeof rawLimit === "number" &&
+        Number.isFinite(rawLimit) &&
+        rawLimit > 0
+          ? Math.min(20, Math.floor(rawLimit))
+          : 5;
+      const rawSinceDays = body.sinceDays;
+      const sinceDays =
+        typeof rawSinceDays === "number" &&
+        Number.isFinite(rawSinceDays) &&
+        rawSinceDays > 0
+          ? Math.floor(rawSinceDays)
+          : 14;
+      const rawMinOccurrences = body.minOccurrences;
+      const minOccurrences =
+        typeof rawMinOccurrences === "number" &&
+        Number.isFinite(rawMinOccurrences) &&
+        rawMinOccurrences > 0
+          ? Math.floor(rawMinOccurrences)
+          : 2;
+      const proposalIds = Array.isArray(body.proposalIds)
+        ? new Set(
+            body.proposalIds.filter(
+              (id): id is string => typeof id === "string",
+            ),
+          )
+        : null;
+
+      let proposals = generateAutoCompoundProposals({
+        ledgerDb: lPath,
+        sinceDays,
+        minOccurrences,
+        limit,
+      });
+      if (proposalIds && proposalIds.size > 0) {
+        proposals = proposals.filter((p) => proposalIds.has(p.id));
+      }
+
+      const existingPending = inbox.list("pending");
+      const actor = principal?.email ?? principal?.id ?? "auto-compound";
+      const queued = [];
+      let skipped = 0;
+      for (const proposal of proposals) {
+        const tag = `[${proposal.id}]`;
+        const alreadyPending = existingPending.some(
+          (item) =>
+            item.toolName === "auto-compound" && item.summary.includes(tag),
+        );
+        if (alreadyPending) {
+          skipped += 1;
+          continue;
+        }
+        const item = inbox.enqueue({
+          title: `${proposal.title} (${proposal.targetFile})`,
+          summary: `${tag} ${proposal.rationale}\n\nTarget: ${proposal.targetFile} (risk: ${proposal.risk}, occurrences: ${proposal.occurrences})\n\n${proposal.suggestedMarkdown}`,
+          toolName: "auto-compound",
+          actor,
+        });
+        queued.push(item);
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        queued,
+        skipped,
+        totalProposals: proposals.length,
+      });
       return;
     }
 

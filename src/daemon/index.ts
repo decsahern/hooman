@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { stderr } from "node:process";
 import type {
   ContentBlock,
@@ -17,8 +18,14 @@ import {
 } from "../core/governance/index.js";
 import { KnowledgeStore } from "../core/knowledge/index.js";
 import {
+  autoSyncInstalledPacks,
+  checkPackFreshness,
+} from "../core/packs/index.js";
+import {
+  harvestMcpSources,
   loadOAuthTokens,
   SyncEngine,
+  syncSourcesJsonPath,
   syncStateJsonPath,
   type ScheduledSyncHandle,
 } from "../core/sync/index.js";
@@ -31,6 +38,10 @@ import type {
 } from "../core/mcp/index.js";
 import type { AcpDaemonClient } from "./acp-client.js";
 import { attachmentPathsToAcpBlocks } from "./attachments.js";
+import {
+  createSlackRiverServer,
+  type SlackRiverServer,
+} from "./channels/index.js";
 import type { DaemonDashboardStore } from "./dashboard/store.js";
 import type { DaemonMcpProxyServer } from "./mcproxy/index.js";
 import {
@@ -494,9 +505,73 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     );
   }
 
-  // Optional scheduled background sync when OAuth connections exist or HOOMAN_SYNC_INTERVAL_MS is set
+  // Native Slack River bot server when signing secret + bot token are configured
+  let slackRiverServer: SlackRiverServer | null = null;
+  const slackSigningSecret = process.env.HOOMAN_SLACK_SIGNING_SECRET?.trim();
+  const slackBotToken = process.env.HOOMAN_SLACK_BOT_TOKEN?.trim();
+  if (slackSigningSecret && slackBotToken) {
+    const slackHost = process.env.HOOMAN_SLACK_HOST?.trim() || "127.0.0.1";
+    const parsedSlackPort = Number.parseInt(
+      process.env.HOOMAN_SLACK_PORT?.trim() || "4174",
+      10,
+    );
+    const slackPort =
+      Number.isInteger(parsedSlackPort) && parsedSlackPort >= 0
+        ? parsedSlackPort
+        : 4174;
+    slackRiverServer = createSlackRiverServer({
+      host: slackHost,
+      port: slackPort,
+      signingSecret: slackSigningSecret,
+      botToken: slackBotToken,
+      cwd: options.cwd,
+      profiles,
+      knowledgeDb: knowledgeDbPath("project", options.cwd),
+    });
+    const bound = await slackRiverServer.start();
+    debug(`slack river bot listening on http://${bound.host}:${bound.port}`);
+  }
+
+  // Non-blocking pack freshness check (and optional auto-update when HOOMAN_PACK_AUTO_UPDATE=1)
+  const autoUpdatePacks =
+    process.env.HOOMAN_PACK_AUTO_UPDATE?.trim() === "1" ||
+    process.env.HOOMAN_PACK_AUTO_UPDATE?.trim().toLowerCase() === "true";
+  const packFreshnessTimer = setTimeout(() => {
+    try {
+      if (autoUpdatePacks) {
+        const res = autoSyncInstalledPacks({ cwd: options.cwd, apply: true });
+        if (res.checked.length > 0) {
+          debug(
+            `pack auto-sync checked ${res.checked.length} pack(s): ${res.updated.length} updated, ${res.failed.length} failed`,
+          );
+        }
+      } else {
+        const items = checkPackFreshness({ cwd: options.cwd });
+        const stale = items.filter(
+          (item) => item.status === "update_available",
+        );
+        if (stale.length > 0) {
+          debug(
+            `pack freshness check: ${stale.length} of ${items.length} installed pack(s) have updates available (${stale.map((item) => item.id).join(", ")})`,
+          );
+        } else if (items.length > 0) {
+          debug(
+            `pack freshness check: ${items.length} installed pack(s) up to date`,
+          );
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      debug(`pack freshness check skipped: ${msg}`);
+    }
+  }, 0);
+  packFreshnessTimer.unref?.();
+
+  // Optional scheduled background sync when OAuth connections or .hooman/sync-sources.json exist or HOOMAN_SYNC_INTERVAL_MS is set
   let scheduledSync: ScheduledSyncHandle | null = null;
   let syncKnowledgeStore: KnowledgeStore | null = null;
+  let syncStopped = false;
+  let mcpHarvestInFlight = false;
   const rawSyncInterval = process.env.HOOMAN_SYNC_INTERVAL_MS?.trim();
   const syncExplicitlyDisabled =
     rawSyncInterval === "0" ||
@@ -515,8 +590,44 @@ export async function main(options: RunDaemonOptions): Promise<void> {
         process.env.NANGO_PROVIDER_CONFIG_KEY?.trim() &&
         process.env.NANGO_CONNECTION_ID?.trim(),
       );
-    if (hasExplicitInterval || hasOAuthConnections) {
+    const hasMcpSyncSources = existsSync(syncSourcesJsonPath(options.cwd));
+    if (hasExplicitInterval || hasOAuthConnections || hasMcpSyncSources) {
       const intervalMs = hasExplicitInterval ? parsedInterval : 15 * 60 * 1000;
+      const runMcpHarvestCycle = () => {
+        if (
+          syncStopped ||
+          !syncKnowledgeStore ||
+          mcpHarvestInFlight ||
+          !existsSync(syncSourcesJsonPath(options.cwd))
+        ) {
+          return;
+        }
+        mcpHarvestInFlight = true;
+        void harvestMcpSources({
+          cwd: options.cwd,
+          sink: syncKnowledgeStore,
+          statePath: syncStateJsonPath(options.cwd),
+          callTool: (serverName, toolName, args) =>
+            options.manager.callServerTool(serverName, {
+              name: toolName,
+              arguments: args,
+            }),
+        })
+          .then((summary) => {
+            if (summary.totalSources > 0) {
+              debug(
+                `mcp harvest cycle completed: ${summary.totalItemsSynced} item(s) across ${summary.totalSources} source(s)${summary.failedSources > 0 ? `, ${summary.failedSources} error(s)` : ""}`,
+              );
+            }
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            debug(`mcp harvest cycle error: ${msg}`);
+          })
+          .finally(() => {
+            mcpHarvestInFlight = false;
+          });
+      };
       try {
         syncKnowledgeStore = new KnowledgeStore(
           knowledgeDbPath("project", options.cwd),
@@ -529,21 +640,22 @@ export async function main(options: RunDaemonOptions): Promise<void> {
           intervalMs,
           runImmediately: false,
           onResult: (results) => {
-            if (results.length === 0) {
-              return;
+            if (results.length > 0) {
+              const totalItems = results.reduce(
+                (sum, r) => sum + r.itemsSynced,
+                0,
+              );
+              const failed = results.filter((r) => !r.ok).length;
+              debug(
+                `background sync cycle completed: ${totalItems} item(s) across ${results.length} adapter(s)${failed > 0 ? `, ${failed} error(s)` : ""}`,
+              );
             }
-            const totalItems = results.reduce(
-              (sum, r) => sum + r.itemsSynced,
-              0,
-            );
-            const failed = results.filter((r) => !r.ok).length;
-            debug(
-              `background sync cycle completed: ${totalItems} item(s) across ${results.length} adapter(s)${failed > 0 ? `, ${failed} error(s)` : ""}`,
-            );
+            runMcpHarvestCycle();
           },
           onError: (err) => {
             const msg = err instanceof Error ? err.message : String(err);
             debug(`background sync cycle error: ${msg}`);
+            runMcpHarvestCycle();
           },
         });
         debug(`started background sync loop (interval=${intervalMs}ms)`);
@@ -571,12 +683,14 @@ export async function main(options: RunDaemonOptions): Promise<void> {
   } finally {
     debug("stopping daemon");
     dashboard?.setDraining(true);
+    clearTimeout(packFreshnessTimer);
     if (cronTimer) {
       clearInterval(cronTimer);
     }
     if (harnessMetricsTimer) {
       clearInterval(harnessMetricsTimer);
     }
+    syncStopped = true;
     if (scheduledSync) {
       scheduledSync.stop();
     }
@@ -586,6 +700,9 @@ export async function main(options: RunDaemonOptions): Promise<void> {
       } catch {
         // ignore
       }
+    }
+    if (slackRiverServer) {
+      await slackRiverServer.close();
     }
     if (webhookServer) {
       await webhookServer.close();

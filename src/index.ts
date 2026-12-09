@@ -439,4 +439,5 @@ export * from "./core/connectors/index.js";
 export * from "./core/sync/index.js";
 export * from "./core/chief-of-staff/index.js";
 export * from "./console/index.js";
+export * from "./daemon/channels/index.js";
 export * from "./desktop/index.js";

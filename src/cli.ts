@@ -79,9 +79,15 @@ import {
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionConfig } from "./core/session-config.js";
-import { trustProjectHooks } from "./core/hooks/index.js";
+import {
+  installGitHooks,
+  scanStagedDiffForSecrets,
+  trustProjectHooks,
+} from "./core/hooks/index.js";
 import { initOrgWorkspace, type OrgPreset } from "./core/org-init/index.js";
 import {
+  autoSyncInstalledPacks,
+  checkPackFreshness,
   installPack,
   listInstalledPacks,
   verifyInstalledPacks,
@@ -1060,6 +1066,81 @@ syncCmd
     },
   );
 
+syncCmd
+  .command("harvest")
+  .description(
+    "Harvest knowledge records from MCP tools declared in .hooman/sync-sources.json.",
+  )
+  .option("--source <id>", "Run a specific MCP sync source id.")
+  .option("--json", "Output raw JSON.", false)
+  .action(async (options: { source?: string; json: boolean }) => {
+    const { KnowledgeStore } = await import("./core/knowledge/index.js");
+    const { knowledgeDbPath } = await import("./core/utils/paths.js");
+    const { harvestMcpSources, loadMcpSyncSources, syncStateJsonPath } =
+      await import("./core/sync/index.js");
+    const cwd = process.cwd();
+    const config = loadMcpSyncSources(cwd);
+    const enabledSources = config.sources.filter(
+      (source) => source.enabled !== false,
+    );
+    if (enabledSources.length === 0) {
+      if (options.json) {
+        console.log(
+          JSON.stringify(
+            {
+              results: [],
+              totalSources: 0,
+              succeededSources: 0,
+              failedSources: 0,
+              totalItemsSynced: 0,
+              harvestedAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.log(
+          "No enabled MCP sync sources found in .hooman/sync-sources.json.",
+        );
+      }
+      finalizeExit(0);
+      return;
+    }
+
+    const manager = createMcpManager(createRuntimeMcpConfig());
+    const store = new KnowledgeStore(knowledgeDbPath("project", cwd));
+    try {
+      const sourceId = options.source?.trim();
+      const summary = await harvestMcpSources({
+        cwd,
+        sink: store,
+        statePath: syncStateJsonPath(cwd),
+        ...(sourceId ? { sourceIds: [sourceId] } : {}),
+        callTool: (serverName, toolName, args) =>
+          manager.callServerTool(serverName, {
+            name: toolName,
+            arguments: args,
+          }),
+      });
+      if (options.json) {
+        console.log(JSON.stringify(summary, null, 2));
+      } else if (summary.results.length === 0) {
+        console.log("No matching MCP sync sources to harvest.");
+      } else {
+        for (const r of summary.results) {
+          console.log(
+            `${r.ok ? "ok" : "FAIL"}\t${r.sourceId}\t${r.serverName}:${r.toolName}\titems=${r.itemsSynced}${r.error ? `\t${r.error}` : ""}`,
+          );
+        }
+      }
+      finalizeExit(summary.failedSources === 0 ? 0 : 1);
+    } finally {
+      store.close();
+      await manager.disconnect().catch(() => undefined);
+    }
+  });
+
 const workflowCmd = program
   .command("workflow")
   .description("List and run declarative workflows under .hooman/workflows/.");
@@ -1147,6 +1228,59 @@ packCmd
     finalizeExit(allOk ? 0 : 1);
   });
 
+packCmd
+  .command("check")
+  .description(
+    "Check installed pack freshness against local/remote sources and optionally auto-sync stale packs.",
+  )
+  .option("--apply", "Automatically re-install stale packs.", false)
+  .option("--json", "Output raw JSON.", false)
+  .action((options: { apply: boolean; json: boolean }) => {
+    const cwd = process.cwd();
+    if (options.apply) {
+      const result = autoSyncInstalledPacks({ cwd, apply: true });
+      if (options.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else if (result.checked.length === 0) {
+        console.log("No packs installed.");
+      } else {
+        for (const item of result.checked) {
+          console.log(
+            `${item.status}\t${item.id}@${item.version}${item.latestVersion && item.latestVersion !== item.version ? ` -> ${item.latestVersion}` : ""}${item.reason ? `\t${item.reason}` : ""}`,
+          );
+        }
+        if (result.updated.length > 0) {
+          console.log(
+            `Auto-updated ${result.updated.length} pack(s): ${result.updated.map((u) => `${u.id}@${u.newVersion}`).join(", ")}.`,
+          );
+        }
+        if (result.failed.length > 0) {
+          for (const fail of result.failed) {
+            console.error(
+              `Failed to update pack "${fail.id}": ${fail.error ?? "unknown error"}`,
+            );
+          }
+        }
+      }
+      finalizeExit(result.failed.length === 0 ? 0 : 1);
+      return;
+    }
+
+    const items = checkPackFreshness({ cwd });
+    if (options.json) {
+      console.log(JSON.stringify({ packs: items }, null, 2));
+    } else if (items.length === 0) {
+      console.log("No packs installed.");
+    } else {
+      for (const item of items) {
+        console.log(
+          `${item.status}\t${item.id}@${item.version}${item.latestVersion && item.latestVersion !== item.version ? ` -> ${item.latestVersion}` : ""}${item.reason ? `\t${item.reason}` : ""}`,
+        );
+      }
+    }
+    finalizeExit(0);
+  });
+
 program
   .command("init-org")
   .description(
@@ -1175,7 +1309,7 @@ program
 
 const hooksCmd = program
   .command("hooks")
-  .description("Manage project lifecycle hook trust.");
+  .description("Manage project lifecycle hook trust and Git guard hooks.");
 
 hooksCmd
   .command("trust")
@@ -1184,6 +1318,76 @@ hooksCmd
     const filePath = localHooksJsonPath();
     const digest = trustProjectHooks(filePath);
     console.log(`Trusted ${filePath} (sha256=${digest.slice(0, 12)}).`);
+    finalizeExit(0);
+  });
+
+hooksCmd
+  .command("install-git")
+  .description(
+    "Install Hooman-managed pre-commit and pre-push Git hooks (chaining any existing hooks).",
+  )
+  .option("--dry-run", "Preview changes without modifying Git hooks.", false)
+  .option("--json", "Output raw JSON.", false)
+  .action((options: { dryRun: boolean; json: boolean }) => {
+    const result = installGitHooks({
+      cwd: process.cwd(),
+      dryRun: Boolean(options.dryRun),
+    });
+    if (options.json) {
+      console.log(JSON.stringify(result, null, 2));
+      finalizeExit(result.ok ? 0 : 1);
+      return;
+    }
+    if (!result.ok) {
+      console.error(result.error ?? "Failed to install Git hooks.");
+      finalizeExit(1);
+      return;
+    }
+    for (const entry of result.hooks) {
+      console.log(
+        `${entry.action}\t${entry.hook}\t${entry.path}${entry.chainedBackupPath ? `\t(chained: ${entry.chainedBackupPath})` : ""}`,
+      );
+    }
+    finalizeExit(0);
+  });
+
+hooksCmd
+  .command("scan-staged")
+  .description("Scan staged Git diff lines for leaked secrets.")
+  .option("--json", "Output raw JSON.", false)
+  .action((options: { json: boolean }) => {
+    const result = scanStagedDiffForSecrets(process.cwd());
+    if (options.json) {
+      console.log(JSON.stringify(result, null, 2));
+      finalizeExit(result.ok ? 0 : 1);
+      return;
+    }
+    if (!result.ok) {
+      if (result.error) {
+        console.error(`[hooman] ${result.error}`);
+      } else {
+        console.error(
+          "[hooman] Blocked commit: potential secret(s) found in staged diff:",
+        );
+        for (const finding of result.findings) {
+          const loc =
+            finding.line !== undefined
+              ? `${finding.file}:${finding.line}`
+              : finding.file;
+          console.error(
+            `  - ${loc}: ${finding.name} (${finding.redactedSample})`,
+          );
+        }
+        console.error(
+          "[hooman] Remove the secret or set HOOMAN_SKIP_HOOKS=1 for an emergency override.",
+        );
+      }
+      finalizeExit(1);
+      return;
+    }
+    console.log(
+      `Staged secret scan passed (${result.scannedFiles} file(s) scanned).`,
+    );
     finalizeExit(0);
   });
 

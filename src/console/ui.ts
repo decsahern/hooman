@@ -322,6 +322,12 @@ export function renderConsoleHtml(): string {
       status: null,
       statusType: "info",
     };
+    let graphPreviewState = {
+      query: "",
+      loading: false,
+      result: null,
+      error: null,
+    };
 
     const PROVIDER_DEFAULTS = {
       anthropic: { label: "Anthropic (Claude)", model: "claude-sonnet-4-6", needsKey: true, supportsBaseUrl: true },
@@ -678,7 +684,42 @@ export function renderConsoleHtml(): string {
       await refreshApprovalBadge();
 
       if (currentTab === "chat") {
-        const { data: ov } = await api("/api/overview");
+        const [{ data: ov }, autoRes] = await Promise.all([
+          api("/api/overview"),
+          api("/api/automations/status").catch(() => ({ ok: false, data: {} })),
+        ]);
+        const autoData = autoRes?.data || {};
+        const gitHooks = autoData.gitHooks || null;
+        const packs = Array.isArray(autoData.packs) ? autoData.packs : [];
+        const proposals = Array.isArray(autoData.compoundProposals) ? autoData.compoundProposals : [];
+        const stalePacks = packs.filter(p => p.status === "update_available");
+        const gitPillClass = !gitHooks?.isGitRepo
+          ? "superseded"
+          : gitHooks.allInstalled
+            ? "connected"
+            : "pending";
+        const gitPillText = !gitHooks?.isGitRepo
+          ? "No Git repo"
+          : gitHooks.allInstalled
+            ? "Git hooks active"
+            : "Git hooks missing";
+        const packPillClass = packs.length === 0
+          ? "superseded"
+          : stalePacks.length === 0
+            ? "connected"
+            : "pending";
+        const packPillText = packs.length === 0
+          ? "No packs"
+          : stalePacks.length === 0
+            ? packs.length + " pack(s) up to date"
+            : stalePacks.length + " pack update(s)";
+        const proposalPillClass = proposals.length > 0 ? "pending" : "connected";
+        const proposalPillText = proposals.length > 0
+          ? proposals.length + " compound proposal(s)"
+          : "0 compound proposals";
+        const graphNodes = graphPreviewState.result?.nodes || [];
+        const graphEdges = graphPreviewState.result?.edges || [];
+        const graphRoot = graphPreviewState.result?.root || null;
         root.innerHTML = \`
           \${!setupState.configured ? \`
           <div class="notice info" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
@@ -697,6 +738,36 @@ export function renderConsoleHtml(): string {
             <div class="card"><div class="label">Company memory</div><div class="value">\${ov.knowledgeCount} records</div></div>
             <div class="card"><div class="label">Today AI spend</div><div class="value">$\${Number(ov.todaySpend?.costUsd || 0).toFixed(4)}</div></div>
             <div class="card"><div class="label">Guardrail rules / hooks</div><div class="value">\${ov.policyRules} / \${ov.hookCount}</div></div>
+          </div>
+          <div class="card" style="margin-bottom:16px;" id="automations-graph-card">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+              <div>
+                <div style="font-size:13px;font-weight:600;">Automations &amp; graph</div>
+                <div class="label" style="margin:2px 0 0;">Zero-error guardrails, pack freshness, ledger compounding, and cross-tool entity graph</div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+                <span class="pill \${gitPillClass}">\${esc(gitPillText)}</span>
+                <span class="pill \${packPillClass}">\${esc(packPillText)}</span>
+                <span class="pill \${proposalPillClass}">\${esc(proposalPillText)}</span>
+                \${proposals.length > 0 ? "<button class='btn' onclick='queueCompoundProposals()'>Queue top proposals</button>" : ""}
+              </div>
+            </div>
+            <div class="toolbar" style="margin-bottom:\${graphPreviewState.result || graphPreviewState.error ? "8px" : "0"};">
+              <input id="graph-quick-query" value="\${esc(graphPreviewState.query)}" placeholder="Inspect entity graph (company, person, ticket, or record ID)..." onkeydown="if(event.key==='Enter')inspectEntityGraph()" />
+              <button class="btn btn-primary" onclick="inspectEntityGraph()" \${graphPreviewState.loading ? "disabled" : ""}>Inspect graph</button>
+            </div>
+            \${graphPreviewState.error ? "<div class='label' style='color:var(--error);margin-bottom:0;'>" + esc(graphPreviewState.error) + "</div>" : ""}
+            \${graphPreviewState.result ? \`
+              <div style="font-size:12px;color:var(--muted);">
+                \${graphRoot
+                  ? "<strong style='color:var(--fg);'>" + esc(graphRoot.title) + "</strong> · " + graphNodes.length + " connected node(s), " + graphEdges.length + " edge(s)"
+                  : "No accessible entity matched that query."}
+              </div>
+              \${graphNodes.length > 0 ? \`
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+                \${graphNodes.slice(0, 8).map(n => "<span class='pill'>" + esc(n.type) + ": " + esc(n.title) + "</span>").join("")}
+              </div>\` : ""}
+            \` : ""}
           </div>
           <div class="card">
             <div class="label">Ask Hooman (grounded in your company knowledge, workflows &amp; connectors)</div>
@@ -1100,6 +1171,49 @@ export function renderConsoleHtml(): string {
       const correctedTruth = prompt("Enter the verified replacement truth:");
       if (!correctedTruth) return;
       await api("/api/knowledge/correct", { method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify({ recordId: id, correctedTruth }) });
+      render();
+    }
+
+    async function inspectEntityGraph() {
+      const input = document.getElementById("graph-quick-query");
+      const q = (input?.value || "").trim();
+      graphPreviewState = { query: q, loading: true, result: null, error: null };
+      if (!q) {
+        graphPreviewState = { query: "", loading: false, result: null, error: "Enter a query or record ID to inspect its graph." };
+        render();
+        return;
+      }
+      render();
+      try {
+        const { ok, data } = await api("/api/knowledge/graph?q=" + encodeURIComponent(q) + "&depth=2");
+        if (!ok) {
+          graphPreviewState = { query: q, loading: false, result: null, error: data.error || "Graph lookup failed." };
+        } else {
+          graphPreviewState = { query: q, loading: false, result: data.graph || data, error: null };
+        }
+      } catch (err) {
+        graphPreviewState = { query: q, loading: false, result: null, error: err?.message || "Graph lookup failed." };
+      }
+      render();
+    }
+
+    async function queueCompoundProposals() {
+      const { ok, data } = await api("/api/automations/compound-queue", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ limit: 5 }),
+      });
+      if (!ok) {
+        showNotice(data.error || "Could not queue compound proposals.", "error");
+        return;
+      }
+      const queuedCount = (data.queued || []).length;
+      showNotice(
+        queuedCount > 0
+          ? "Queued " + queuedCount + " auto-compound proposal(s) into Approvals."
+          : "All current compound proposals are already queued or none met the threshold.",
+        queuedCount > 0 ? "success" : "info",
+      );
       render();
     }
 
