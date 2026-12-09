@@ -12,9 +12,20 @@ import matter from "gray-matter";
 import { knowledgeDbPath } from "../utils/paths.js";
 import { embedKnowledgeText } from "./embeddings.js";
 import {
+  buildRecordSignalProfile,
+  computeAutoLinkCandidate,
+  normalizeEntityTitle,
+} from "./graph.js";
+import {
   AUTHORITY_WEIGHTS,
+  EntityLinkInputSchema,
   KnowledgeRecordInputSchema,
   RECORD_VISIBILITIES,
+  type EntityGraphOptions,
+  type EntityGraphResult,
+  type EntityLink,
+  type EntityLinkInput,
+  type EntityRelation,
   type KnowledgeAuthority,
   type KnowledgeCitation,
   type KnowledgeEntityType,
@@ -102,6 +113,16 @@ type EventRow = {
   actor: string;
   note: string;
   payload_json: string | null;
+  created_at: string;
+};
+
+type EntityLinkRow = {
+  id: string;
+  from_id: string;
+  to_id: string;
+  relation: EntityRelation;
+  weight: number;
+  evidence: string | null;
   created_at: string;
 };
 
@@ -265,6 +286,18 @@ function rowToEvent(row: EventRow): KnowledgeEvent {
   };
 }
 
+function rowToEntityLink(row: EntityLinkRow): EntityLink {
+  return {
+    id: row.id,
+    fromId: row.from_id,
+    toId: row.to_id,
+    relation: row.relation,
+    weight: row.weight,
+    ...(row.evidence ? { evidence: row.evidence } : {}),
+    createdAt: row.created_at,
+  };
+}
+
 function toCitation(record: KnowledgeRecord): KnowledgeCitation {
   return {
     id: record.id,
@@ -364,6 +397,23 @@ export class KnowledgeStore {
         compiled_truth,
         tags
       );
+
+      CREATE TABLE IF NOT EXISTS entity_links (
+        id TEXT PRIMARY KEY,
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        relation TEXT NOT NULL,
+        weight REAL NOT NULL DEFAULT 1.0,
+        evidence TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(from_id, to_id, relation)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_entity_links_from
+        ON entity_links(from_id);
+
+      CREATE INDEX IF NOT EXISTS idx_entity_links_to
+        ON entity_links(to_id);
     `);
     this.migrateAclColumns();
   }
@@ -450,10 +500,7 @@ export class KnowledgeStore {
       );
   }
 
-  public getRecord(
-    idOrSlug: string,
-    viewer?: KnowledgeViewerContext,
-  ): KnowledgeRecord | null {
+  private getRecordRaw(idOrSlug: string): KnowledgeRecord | null {
     const row = this.db
       .prepare(
         "SELECT * FROM knowledge_records WHERE id = ? OR slug = ? LIMIT 1",
@@ -462,7 +509,17 @@ export class KnowledgeStore {
     if (!row) {
       return null;
     }
-    const record = rowToRecord(row);
+    return rowToRecord(row);
+  }
+
+  public getRecord(
+    idOrSlug: string,
+    viewer?: KnowledgeViewerContext,
+  ): KnowledgeRecord | null {
+    const record = this.getRecordRaw(idOrSlug);
+    if (!record) {
+      return null;
+    }
     if (!canAccessKnowledgeRecord(record, viewer)) {
       return null;
     }
@@ -629,7 +686,250 @@ export class KnowledgeStore {
 
     const saved = this.getRecord(id)!;
     this.syncFts(saved);
+    try {
+      this.autoLinkRecord(saved.id);
+    } catch {
+      // Best-effort auto-linking never blocks record persistence.
+    }
     return saved;
+  }
+
+  /**
+   * Creates or updates a directed relationship edge between two knowledge records.
+   * Idempotent on `(fromId, toId, relation)`.
+   */
+  public linkRecords(input: EntityLinkInput): EntityLink {
+    const parsed = EntityLinkInputSchema.parse(input);
+    const fromId = this.getRecordRaw(parsed.fromId)?.id ?? parsed.fromId;
+    const toId = this.getRecordRaw(parsed.toId)?.id ?? parsed.toId;
+    if (fromId === toId) {
+      throw new Error("Cannot link a knowledge record to itself.");
+    }
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO entity_links (id, from_id, to_id, relation, weight, evidence, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(from_id, to_id, relation) DO UPDATE SET
+           weight = excluded.weight,
+           evidence = COALESCE(excluded.evidence, entity_links.evidence)`,
+      )
+      .run(
+        id,
+        fromId,
+        toId,
+        parsed.relation,
+        parsed.weight,
+        parsed.evidence ?? null,
+        now,
+      );
+    const row = this.db
+      .prepare(
+        `SELECT * FROM entity_links
+         WHERE from_id = ? AND to_id = ? AND relation = ?
+         LIMIT 1`,
+      )
+      .get(fromId, toId, parsed.relation) as EntityLinkRow;
+    return rowToEntityLink(row);
+  }
+
+  /**
+   * Deterministically links `recordId` to existing active records sharing
+   * normalized entity titles, emails, non-consumer domains, ticket keys,
+   * PR/issue references, or @handles across tools.
+   */
+  public autoLinkRecord(recordId: string): EntityLink[] {
+    const record = this.getRecordRaw(recordId);
+    if (!record || record.status === "superseded") {
+      return [];
+    }
+
+    const links: EntityLink[] = [];
+
+    if (record.supersedesId && record.supersedesId !== record.id) {
+      const superseded = this.getRecordRaw(record.supersedesId);
+      if (superseded) {
+        links.push(
+          this.linkRecords({
+            fromId: record.id,
+            toId: superseded.id,
+            relation: "supersedes",
+            weight: 1.0,
+            evidence: "supersedesId",
+          }),
+        );
+      }
+    }
+
+    const profile = buildRecordSignalProfile(record);
+    const otherRows = this.db
+      .prepare(
+        `SELECT * FROM knowledge_records
+         WHERE id != ? AND status != 'superseded'
+         ORDER BY updated_at DESC
+         LIMIT 1000`,
+      )
+      .all(record.id) as RecordRow[];
+
+    for (const row of otherRows) {
+      const other = rowToRecord(row);
+      const candidate = computeAutoLinkCandidate(
+        profile,
+        buildRecordSignalProfile(other),
+      );
+      if (candidate) {
+        links.push(this.linkRecords(candidate));
+      }
+    }
+
+    return links;
+  }
+
+  /**
+   * Resolves `idOrQuery` (by ID, slug, normalized title, or hybrid search) and
+   * traverses the knowledge graph up to `depth` hops (default 2, max 3) via BFS.
+   * Enforces per-record ACLs on the root and every traversed node and edge.
+   */
+  public getEntityGraph(
+    idOrQuery: string,
+    options: EntityGraphOptions = {},
+  ): EntityGraphResult {
+    const trimmed = idOrQuery.trim();
+    if (!trimmed) {
+      return { root: null, nodes: [], edges: [] };
+    }
+
+    const maxDepth = Math.max(0, Math.min(Math.floor(options.depth ?? 2), 3));
+    const maxNodes = Math.max(
+      1,
+      Math.min(Math.floor(options.limit ?? 50), 200),
+    );
+    const viewer = options.viewer;
+
+    let root: KnowledgeRecord | null = null;
+    const exact = this.getRecordRaw(trimmed);
+    if (exact) {
+      if (!canAccessKnowledgeRecord(exact, viewer)) {
+        return { root: null, nodes: [], edges: [] };
+      }
+      root = exact;
+    } else {
+      const targetTitle = normalizeEntityTitle(trimmed);
+      if (targetTitle) {
+        const activeRows = this.db
+          .prepare(
+            `SELECT * FROM knowledge_records
+             WHERE status != 'superseded'
+             ORDER BY authority_weight DESC, updated_at DESC`,
+          )
+          .all() as RecordRow[];
+        for (const row of activeRows) {
+          const candidate = rowToRecord(row);
+          if (
+            normalizeEntityTitle(candidate.title) === targetTitle &&
+            canAccessKnowledgeRecord(candidate, viewer)
+          ) {
+            root = candidate;
+            break;
+          }
+        }
+      }
+      if (!root) {
+        const searchRes = this.search(trimmed, { limit: 1, viewer });
+        if (searchRes.grounded && searchRes.hits[0]) {
+          root = searchRes.hits[0].record;
+        }
+      }
+    }
+
+    if (!root || !canAccessKnowledgeRecord(root, viewer)) {
+      return { root: null, nodes: [], edges: [] };
+    }
+
+    const visitedNodes = new Map<string, KnowledgeRecord>([[root.id, root]]);
+    const collectedEdges = new Map<string, EntityLink>();
+    const accessCache = new Map<string, KnowledgeRecord | null>([
+      [root.id, root],
+    ]);
+
+    const getAccessibleNeighbor = (id: string): KnowledgeRecord | null => {
+      if (accessCache.has(id)) {
+        return accessCache.get(id) ?? null;
+      }
+      const rec = this.getRecord(id, viewer);
+      accessCache.set(id, rec);
+      return rec;
+    };
+
+    const edgeQuery = this.db.prepare(
+      `SELECT * FROM entity_links
+       WHERE from_id = ? OR to_id = ?
+       ORDER BY weight DESC, created_at DESC`,
+    );
+
+    const queue: Array<{ id: string; depth: number }> = [
+      { id: root.id, depth: 0 },
+    ];
+    const expanded = new Set<string>();
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (current.depth >= maxDepth) {
+        continue;
+      }
+      expanded.add(current.id);
+      const rows = edgeQuery.all(current.id, current.id) as EntityLinkRow[];
+      for (const row of rows) {
+        const edge = rowToEntityLink(row);
+        const neighborId = edge.fromId === current.id ? edge.toId : edge.fromId;
+        const neighbor = getAccessibleNeighbor(neighborId);
+        if (!neighbor) {
+          continue;
+        }
+        if (visitedNodes.has(neighbor.id)) {
+          collectedEdges.set(edge.id, edge);
+          continue;
+        }
+        if (visitedNodes.size < maxNodes) {
+          visitedNodes.set(neighbor.id, neighbor);
+          collectedEdges.set(edge.id, edge);
+          if (current.depth + 1 < maxDepth) {
+            queue.push({ id: neighbor.id, depth: current.depth + 1 });
+          }
+        }
+      }
+    }
+
+    // Collect edges between frontier nodes that are both accessible and in the graph.
+    if (maxDepth > 0) {
+      for (const nodeId of visitedNodes.keys()) {
+        if (expanded.has(nodeId)) {
+          continue;
+        }
+        const rows = edgeQuery.all(nodeId, nodeId) as EntityLinkRow[];
+        for (const row of rows) {
+          if (visitedNodes.has(row.from_id) && visitedNodes.has(row.to_id)) {
+            collectedEdges.set(row.id, rowToEntityLink(row));
+          }
+        }
+      }
+    }
+
+    // Defense-in-depth ACL check across all returned nodes and edges.
+    const nodes = [...visitedNodes.values()].filter((node) =>
+      canAccessKnowledgeRecord(node, viewer),
+    );
+    const allowedIds = new Set(nodes.map((node) => node.id));
+    const edges = [...collectedEdges.values()].filter(
+      (edge) => allowedIds.has(edge.fromId) && allowedIds.has(edge.toId),
+    );
+
+    return {
+      root,
+      nodes,
+      edges,
+    };
   }
 
   /** Marks an entry as disputed (`candidate`) pending owner verification. */

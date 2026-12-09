@@ -156,3 +156,46 @@ export type KnowledgeSearchResponse = {
   message?: string;
   hits: KnowledgeSearchHit[];
 };
+
+export const ENTITY_RELATIONS = [
+  "mentions",
+  "belongs_to",
+  "authored_by",
+  "related_to",
+  "blocks",
+  "resolves",
+  "supersedes",
+] as const;
+export type EntityRelation = (typeof ENTITY_RELATIONS)[number];
+
+export const EntityLinkInputSchema = z.object({
+  fromId: z.string().trim().min(1),
+  toId: z.string().trim().min(1),
+  relation: z.enum(ENTITY_RELATIONS),
+  weight: z.number().finite().positive().max(100).default(1.0),
+  evidence: z.string().trim().min(1).optional(),
+});
+
+export type EntityLinkInput = z.input<typeof EntityLinkInputSchema>;
+
+export type EntityLink = {
+  id: string;
+  fromId: string;
+  toId: string;
+  relation: EntityRelation;
+  weight: number;
+  evidence?: string;
+  createdAt: string;
+};
+
+export type EntityGraphOptions = {
+  depth?: number;
+  limit?: number;
+  viewer?: KnowledgeViewerContext;
+};
+
+export type EntityGraphResult = {
+  root: KnowledgeRecord | null;
+  nodes: KnowledgeRecord[];
+  edges: EntityLink[];
+};

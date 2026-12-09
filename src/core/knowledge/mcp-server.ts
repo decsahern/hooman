@@ -125,6 +125,35 @@ export async function startKnowledgeMcpServer(options?: {
     },
   );
 
+  server.registerTool(
+    "knowledge_graph",
+    {
+      description:
+        "Traverse the cross-tool knowledge graph around an entity ID, slug, title, or search query up to 3 hops with per-record ACL enforcement.",
+      inputSchema: {
+        idOrQuery: z.string().min(1),
+        depth: z.number().int().min(0).max(3).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        viewer: KnowledgeViewerContextSchema.optional(),
+      },
+    },
+    async ({ idOrQuery, depth, limit, viewer }) => {
+      const store = new KnowledgeStore(dbPath);
+      try {
+        const res = store.getEntityGraph(idOrQuery, {
+          depth,
+          limit,
+          viewer: options?.viewer ?? viewer,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        };
+      } finally {
+        store.close();
+      }
+    },
+  );
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

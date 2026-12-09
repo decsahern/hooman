@@ -14,6 +14,7 @@ import { KnowledgeStore } from "./store.js";
 export const KNOWLEDGE_SEARCH_TOOL_NAME = "knowledge_search";
 export const KNOWLEDGE_UPSERT_TOOL_NAME = "knowledge_upsert";
 export const KNOWLEDGE_CORRECT_TOOL_NAME = "knowledge_correct";
+export const KNOWLEDGE_GRAPH_TOOL_NAME = "knowledge_graph";
 
 export function createKnowledgeTools(options?: {
   dbPath?: string;
@@ -113,6 +114,30 @@ export function createKnowledgeTools(options?: {
             authority: authority ?? "owner",
           });
           return JSON.stringify(corrected, null, 2);
+        } finally {
+          store.close();
+        }
+      },
+    }),
+    tool({
+      name: KNOWLEDGE_GRAPH_TOOL_NAME,
+      description:
+        "Traverse the cross-tool knowledge graph around an entity ID, slug, title, or query (companies, people, tickets, emails, chats, CRM deals, PRs) up to 3 hops with strict per-record ACL enforcement.",
+      inputSchema: z.object({
+        idOrQuery: z.string().trim().min(1),
+        depth: z.number().int().min(0).max(3).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        viewer: KnowledgeViewerContextSchema.optional(),
+      }),
+      callback: ({ idOrQuery, depth, limit, viewer }) => {
+        const store = resolveStore();
+        try {
+          const result = store.getEntityGraph(idOrQuery, {
+            depth,
+            limit,
+            viewer: options?.viewer ?? viewer,
+          });
+          return JSON.stringify(result, null, 2);
         } finally {
           store.close();
         }

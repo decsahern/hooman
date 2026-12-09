@@ -5,10 +5,12 @@ export {
   KNOWLEDGE_STATUSES,
   KNOWLEDGE_EVENT_TYPES,
   RECORD_VISIBILITIES,
+  ENTITY_RELATIONS,
   AUTHORITY_WEIGHTS,
   RecordAclSchema,
   KnowledgeViewerContextSchema,
   KnowledgeRecordInputSchema,
+  EntityLinkInputSchema,
   type KnowledgeScope,
   type KnowledgeEntityType,
   type KnowledgeAuthority,
@@ -24,7 +26,18 @@ export {
   type KnowledgeCitation,
   type KnowledgeSearchHit,
   type KnowledgeSearchResponse,
+  type EntityRelation,
+  type EntityLinkInput,
+  type EntityLink,
+  type EntityGraphOptions,
+  type EntityGraphResult,
 } from "./schema.js";
+export {
+  extractCrossToolReferences,
+  normalizeEntityTitle,
+  isNonConsumerDomain,
+  type CrossToolReferences,
+} from "./graph.js";
 export {
   KnowledgeStore,
   canAccessKnowledgeRecord,
@@ -35,6 +48,7 @@ export {
   KNOWLEDGE_SEARCH_TOOL_NAME,
   KNOWLEDGE_UPSERT_TOOL_NAME,
   KNOWLEDGE_CORRECT_TOOL_NAME,
+  KNOWLEDGE_GRAPH_TOOL_NAME,
   createKnowledgeTools,
 } from "./tools.js";
 export { startKnowledgeMcpServer } from "./mcp-server.js";
