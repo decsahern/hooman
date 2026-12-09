@@ -181,9 +181,15 @@ export function generateWindowsSilentVbs(
     "    Err.Clear",
     '    http.Open "GET", checkUrl, False',
     "    http.Send",
-    "    If Err.Number = 0 And http.Status >= 200 And http.Status < 500 Then",
-    "      IsCockpitHealthy = True",
-    "      Exit Function",
+    "    If Err.Number = 0 Then",
+    "      Dim statusCode",
+    "      statusCode = http.Status",
+    "      If Err.Number = 0 Then",
+    "        If statusCode >= 200 And statusCode < 500 Then",
+    "          IsCockpitHealthy = True",
+    "          Exit Function",
+    "        End If",
+    "      End If",
     "    End If",
     "  End If",
     "  Err.Clear",
@@ -218,7 +224,7 @@ export function generateWindowsSilentVbs(
     "  shell.Run serverCmd, 0, False",
     "",
     "  Dim attempt",
-    "  For attempt = 1 To 25",
+    "  For attempt = 1 To 40",
     "    WScript.Sleep 300",
     "    If IsCockpitHealthy(healthUrl) Then",
     "      Exit For",
@@ -520,7 +526,9 @@ export function installDesktopLauncher(
   const port = normalizePort(options.port);
   const url = `http://127.0.0.1:${port}`;
   const cliPath = resolve(options.cliPath ?? resolveDefaultCliPath());
-  const nodePath = options.nodePath ?? "node";
+  const nodePath =
+    options.nodePath ??
+    (platform === process.platform ? process.execPath : "node");
   const workspaceDir = resolve(options.workspaceDir ?? process.cwd());
   const appName = options.appName ?? DEFAULT_APP_NAME;
   const dryRun = options.dryRun === true;

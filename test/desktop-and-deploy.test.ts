@@ -67,6 +67,9 @@ describe("Cross-platform zero-terminal desktop launchers", () => {
     expect(vbs).toContain("chrome.exe");
     expect(vbs).toContain("--app=");
     expect(vbs).toContain("shell.Run baseUrl, 1, False");
+    expect(vbs).not.toContain("Err.Number = 0 And http.Status");
+    expect(vbs).toContain("statusCode = http.Status");
+    expect(vbs).toContain("For attempt = 1 To 40");
 
     const shortcutVbs = readFileSync(shortcutHelperPath, "utf8");
     expect(shortcutVbs).toContain("CreateShortcut");
