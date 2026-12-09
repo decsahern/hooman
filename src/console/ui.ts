@@ -66,25 +66,31 @@ export function renderConsoleHtml(): string {
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 12px 20px;
+      padding: 10px 20px;
       border-bottom: 1px solid var(--border);
       background: var(--panel);
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
     .dot { width: 10px; height: 10px; border-radius: 9999px; background: var(--primary); }
-    nav { display: flex; flex-wrap: wrap; gap: 6px; }
+    .dot.warn { background: var(--warning); }
+    .dot.ok { background: var(--success); }
+    nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .user-meta { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
     .tab {
       background: transparent;
       color: var(--muted);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 6px 11px;
+      padding: 5px 10px;
       font-size: 12px;
+      height: 30px;
       cursor: pointer;
     }
+    .tab:hover { color: var(--fg); border-color: var(--secondary); }
     .tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
     main { max-width: 1120px; margin: 18px auto; padding: 0 18px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .card {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -94,29 +100,42 @@ export function renderConsoleHtml(): string {
     .label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
     .value { font-size: 20px; font-weight: 600; }
     .toolbar { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; }
+    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+    .field label { font-size: 11.5px; color: var(--muted); }
     input, select, textarea {
-      background: var(--panel);
+      background: var(--bg);
       color: var(--fg);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 7px 10px;
+      padding: 6px 10px;
       font-size: 12.5px;
       font-family: inherit;
     }
-    input, select { height: 34px; }
-    input { flex: 1; }
-    textarea { width: 100%; min-height: 110px; resize: vertical; }
+    input, select { height: 32px; }
+    .toolbar input { flex: 1; }
+    .field input, .field select { width: 100%; }
+    textarea { width: 100%; min-height: 100px; resize: vertical; }
     .btn {
       height: 32px;
       border-radius: 6px;
       padding: 0 12px;
       font-size: 12px;
+      font-weight: 500;
       cursor: pointer;
       border: 1px solid var(--border);
       background: transparent;
       color: var(--fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
     }
+    .btn:hover { border-color: var(--secondary); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary:hover { background: var(--secondary); border-color: var(--secondary); }
+    .btn-ghost { border-color: transparent; color: var(--muted); }
+    .btn-ghost:hover { color: var(--fg); border-color: var(--border); }
     .btn-success { color: var(--success); border-color: var(--success); }
     .btn-warn { color: var(--warning); border-color: var(--warning); }
     .btn-error { color: var(--error); border-color: var(--error); }
@@ -137,6 +156,17 @@ export function renderConsoleHtml(): string {
     .msg { padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap; }
     .msg.user { background: #132230; border-color: var(--secondary); }
     .msg.assistant { background: var(--panel); }
+    .notice {
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .notice.error { border-color: var(--error); color: var(--error); }
+    .notice.success { border-color: var(--success); color: var(--success); }
+    .notice.info { border-color: var(--secondary); color: var(--info); }
     pre {
       background: #0b0f13;
       padding: 10px;
@@ -147,30 +177,191 @@ export function renderConsoleHtml(): string {
       margin: 8px 0 0;
       white-space: pre-wrap;
     }
+    .auth-shell {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 390px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 22px;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 12, 16, 0.78);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal {
+      width: 100%;
+      max-width: 580px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 18px;
+    }
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .step-item {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .step-item.active { border-color: var(--primary); color: var(--fg); }
+    .step-item.done { border-color: var(--success); color: var(--success); }
+    .modal-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand"><span class="dot"></span>Hooman Business Cockpit</div>
-    <nav>
-      <button class="tab active" data-tab="chat">Home &amp; Chat</button>
-      <button class="tab" data-tab="approvals" id="tab-approvals">Approvals</button>
-      <button class="tab" data-tab="chief">Chief of Staff</button>
-      <button class="tab" data-tab="knowledge">Knowledge &amp; Entities</button>
-      <button class="tab" data-tab="workflows">Workflows &amp; Artifacts</button>
-      <button class="tab" data-tab="connectors">Connectors</button>
-      <button class="tab" data-tab="governance">Governance &amp; Spend</button>
-    </nav>
-  </header>
-  <main id="app">Loading...</main>
+  <div id="auth-screen" class="auth-shell hidden">
+    <div class="auth-card">
+      <div class="brand" style="margin-bottom:10px;"><span class="dot"></span>Hooman CEO Cockpit</div>
+      <div style="font-size:15px;font-weight:600;margin-bottom:4px;">Sign in to continue</div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">Enter your cockpit access token to open your executive workspace.</p>
+      <div id="auth-error" class="notice error hidden"></div>
+      <form id="auth-form" onsubmit="submitLogin(event)">
+        <div class="field">
+          <label for="login-token">Access token</label>
+          <input id="login-token" type="password" autocomplete="current-password" placeholder="Paste access token" required />
+        </div>
+        <div class="field">
+          <label for="login-email">Work email (optional, for role lookup)</label>
+          <input id="login-email" type="email" autocomplete="email" placeholder="ceo@company.com" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;margin-top:4px;">Sign in</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="cockpit-shell">
+    <header>
+      <div class="brand"><span class="dot" id="status-dot"></span><span id="brand-title">Hooman CEO Cockpit</span></div>
+      <nav>
+        <button class="tab active" data-tab="chat">Home &amp; chat</button>
+        <button class="tab" data-tab="approvals" id="tab-approvals">Approvals</button>
+        <button class="tab" data-tab="chief">Chief of staff</button>
+        <button class="tab" data-tab="knowledge">Knowledge &amp; entities</button>
+        <button class="tab" data-tab="workflows">Workflows &amp; artifacts</button>
+        <button class="tab" data-tab="connectors">Connectors</button>
+        <button class="tab" data-tab="governance">Governance &amp; spend</button>
+      </nav>
+      <div class="header-actions">
+        <button class="btn" id="btn-open-setup" onclick="openSetupWizard(1)">Setup wizard</button>
+        <div id="auth-user-box" class="user-meta hidden"></div>
+      </div>
+    </header>
+    <main>
+      <div id="global-notice" class="notice hidden"></div>
+      <div id="app">Loading...</div>
+    </main>
+  </div>
+
+  <div id="setup-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="First-run setup wizard">
+    <div class="modal" id="setup-modal-body"></div>
+  </div>
+
   <script>
     let currentTab = "chat";
     let chatHistory = [];
     let latestBrief = "";
+    let authState = { authEnabled: false, authenticated: true, user: null };
+    let setupState = { configured: true, hasWorkspace: true, hasModel: true };
+    let wizardOpen = false;
+    let wizardStep = 1;
+    let wizardDismissed = false;
+    let wizardForm = {
+      companyName: "",
+      dailyBudgetUsd: "10",
+      provider: "anthropic",
+      apiKey: "",
+      modelId: "claude-sonnet-4-6",
+      baseUrl: "",
+    };
+    let wizardError = "";
+    let wizardConnectors = [];
+    let digestState = {
+      channel: "slack",
+      webhookUrl: "",
+      title: "Executive Morning Brief",
+      markdown: "",
+      status: null,
+      statusType: "info",
+    };
+
+    const PROVIDER_DEFAULTS = {
+      anthropic: { label: "Anthropic (Claude)", model: "claude-sonnet-4-6", needsKey: true, supportsBaseUrl: true },
+      openai: { label: "OpenAI (GPT)", model: "gpt-5.5", needsKey: true, supportsBaseUrl: true },
+      google: { label: "Google (Gemini)", model: "gemini-3.5-flash", needsKey: true, supportsBaseUrl: false },
+      openrouter: { label: "OpenRouter", model: "google/gemma-4-26b-a4b-it:free", needsKey: true, supportsBaseUrl: true },
+      ollama: { label: "Ollama (local)", model: "gemma4:e4b", needsKey: false, supportsBaseUrl: true },
+      azure: { label: "Azure OpenAI", model: "gpt-5.4-mini", needsKey: true, supportsBaseUrl: true },
+      groq: { label: "Groq", model: "openai/gpt-oss-20b", needsKey: true, supportsBaseUrl: true },
+      xai: { label: "xAI (Grok)", model: "grok-4.3", needsKey: true, supportsBaseUrl: true },
+      bedrock: { label: "AWS Bedrock", model: "anthropic.claude-sonnet-4-6", needsKey: false, supportsBaseUrl: false },
+      "llama-cpp": { label: "llama.cpp (local)", model: "unsloth/gemma-4-E2B-it-GGUF:Q4_K_M", needsKey: false, supportsBaseUrl: false },
+    };
+
+    function showNotice(text, type) {
+      const el = document.getElementById("global-notice");
+      if (!el) return;
+      if (!text) {
+        el.className = "notice hidden";
+        el.textContent = "";
+        return;
+      }
+      el.className = "notice " + (type || "info");
+      el.textContent = text;
+    }
 
     async function api(path, opts) {
       const res = await fetch(path, opts);
-      return res.json();
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {}
+      if (res.status === 401 && path !== "/api/auth/login") {
+        authState = { ...authState, authEnabled: true, authenticated: false, user: null };
+        renderAuthGate();
+        throw new Error(data.error || "Authentication required");
+      }
+      if (res.status === 403) {
+        showNotice(data.error || "You do not have permission for this action.", "error");
+      }
+      return { ok: res.ok, status: res.status, data };
     }
 
     function esc(str) {
@@ -181,9 +372,296 @@ export function renderConsoleHtml(): string {
         .replace(/"/g, "&quot;");
     }
 
+    function renderAuthGate() {
+      const authEl = document.getElementById("auth-screen");
+      const shellEl = document.getElementById("cockpit-shell");
+      const userBox = document.getElementById("auth-user-box");
+
+      if (authState.authEnabled && !authState.authenticated) {
+        authEl.classList.remove("hidden");
+        shellEl.classList.add("hidden");
+        closeSetupWizard(false);
+        return;
+      }
+
+      authEl.classList.add("hidden");
+      shellEl.classList.remove("hidden");
+
+      if (authState.authEnabled && authState.user) {
+        userBox.classList.remove("hidden");
+        const label = authState.user.email || authState.user.name || authState.user.id;
+        userBox.innerHTML =
+          "<span>" + esc(label) + "</span>" +
+          "<span class='pill'>" + esc(authState.user.role) + "</span>" +
+          (authState.user.method === "cookie"
+            ? "<button class='btn btn-ghost' onclick='submitLogout()'>Sign out</button>"
+            : "");
+      } else {
+        userBox.classList.add("hidden");
+        userBox.innerHTML = "";
+      }
+    }
+
+    async function submitLogin(ev) {
+      ev.preventDefault();
+      const errEl = document.getElementById("auth-error");
+      errEl.classList.add("hidden");
+      const token = document.getElementById("login-token")?.value || "";
+      const email = document.getElementById("login-email")?.value?.trim() || "";
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token, email: email || undefined }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          errEl.textContent = data.error || "Sign-in failed.";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        document.getElementById("login-token").value = "";
+        await bootstrap();
+      } catch (err) {
+        errEl.textContent = err?.message || "Unable to reach server.";
+        errEl.classList.remove("hidden");
+      }
+    }
+
+    async function submitLogout() {
+      await fetch("/api/auth/logout", { method: "POST" });
+      authState = { ...authState, authenticated: false, user: null };
+      renderAuthGate();
+    }
+
+    async function loadSetupStatus() {
+      const { data } = await api("/api/setup/status");
+      setupState = data || { configured: false, hasWorkspace: false, hasModel: false };
+
+      const dot = document.getElementById("status-dot");
+      if (dot) {
+        dot.className = setupState.configured ? "dot ok" : "dot warn";
+      }
+      const brand = document.getElementById("brand-title");
+      if (brand) {
+        brand.textContent = setupState.orgName
+          ? setupState.orgName + " — Hooman Cockpit"
+          : "Hooman CEO Cockpit";
+      }
+      if (setupState.orgName && !wizardForm.companyName) {
+        wizardForm.companyName = setupState.orgName;
+      }
+      if (setupState.dailyBudgetUsd) {
+        wizardForm.dailyBudgetUsd = String(setupState.dailyBudgetUsd);
+      }
+      if (setupState.provider && PROVIDER_DEFAULTS[setupState.provider]) {
+        wizardForm.provider = setupState.provider;
+      }
+      if (setupState.modelId) {
+        wizardForm.modelId = setupState.modelId;
+      }
+      if (!setupState.configured && !wizardDismissed) {
+        openSetupWizard(1);
+      }
+    }
+
+    function openSetupWizard(step) {
+      wizardStep = step || 1;
+      wizardOpen = true;
+      wizardError = "";
+      document.getElementById("setup-modal").classList.remove("hidden");
+      if (wizardStep === 3) {
+        refreshWizardConnectors();
+      } else {
+        renderSetupWizard();
+      }
+    }
+
+    function closeSetupWizard(markDismissed) {
+      wizardOpen = false;
+      if (markDismissed) wizardDismissed = true;
+      document.getElementById("setup-modal").classList.add("hidden");
+    }
+
+    function syncWizardInputs() {
+      const cn = document.getElementById("wiz-company");
+      const bd = document.getElementById("wiz-budget");
+      const pr = document.getElementById("wiz-provider");
+      const ak = document.getElementById("wiz-apikey");
+      const md = document.getElementById("wiz-model");
+      const bu = document.getElementById("wiz-baseurl");
+      if (cn) wizardForm.companyName = cn.value;
+      if (bd) wizardForm.dailyBudgetUsd = bd.value;
+      if (pr) wizardForm.provider = pr.value;
+      if (ak) wizardForm.apiKey = ak.value;
+      if (md) wizardForm.modelId = md.value;
+      if (bu) wizardForm.baseUrl = bu.value;
+    }
+
+    function onWizardProviderChange(provider) {
+      syncWizardInputs();
+      wizardForm.provider = provider;
+      const meta = PROVIDER_DEFAULTS[provider];
+      if (meta) {
+        wizardForm.modelId = meta.model;
+      }
+      renderSetupWizard();
+    }
+
+    async function refreshWizardConnectors() {
+      try {
+        const { data } = await api("/api/connectors");
+        wizardConnectors = data.connectors || [];
+      } catch {
+        wizardConnectors = [];
+      }
+      renderSetupWizard();
+    }
+
+    function wizardNextFromStep1() {
+      syncWizardInputs();
+      if (!wizardForm.companyName.trim()) {
+        wizardError = "Enter your company or workspace name to continue.";
+        renderSetupWizard();
+        return;
+      }
+      wizardError = "";
+      wizardStep = 2;
+      renderSetupWizard();
+    }
+
+    async function wizardSaveStep2() {
+      syncWizardInputs();
+      wizardError = "";
+      const meta = PROVIDER_DEFAULTS[wizardForm.provider] || { needsKey: true };
+      if (!wizardForm.companyName.trim()) {
+        wizardError = "Company name is required.";
+        renderSetupWizard();
+        return;
+      }
+      if (meta.needsKey && !wizardForm.apiKey.trim() && !setupState.hasModel) {
+        wizardError = "Paste an API key for " + (meta.label || wizardForm.provider) + ".";
+        renderSetupWizard();
+        return;
+      }
+      const budget = Number(wizardForm.dailyBudgetUsd);
+      const payload = {
+        companyName: wizardForm.companyName.trim(),
+        provider: wizardForm.provider,
+        apiKey: wizardForm.apiKey.trim() || undefined,
+        modelId: wizardForm.modelId.trim() || undefined,
+        baseUrl: wizardForm.baseUrl.trim() || undefined,
+        dailyBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : undefined,
+      };
+      const { ok, data } = await api("/api/setup/save", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!ok || !data.ok) {
+        wizardError = data.error || "Could not save setup configuration.";
+        renderSetupWizard();
+        return;
+      }
+      wizardForm.apiKey = "";
+      await loadSetupStatus();
+      wizardStep = 3;
+      await refreshWizardConnectors();
+    }
+
+    function renderSetupWizard() {
+      if (!wizardOpen) return;
+      const body = document.getElementById("setup-modal-body");
+      const meta = PROVIDER_DEFAULTS[wizardForm.provider] || PROVIDER_DEFAULTS.anthropic;
+
+      let stepHtml = "";
+      if (wizardStep === 1) {
+        stepHtml = \`
+          <div style="font-size:14px;font-weight:600;margin-bottom:4px;">Name your company workspace</div>
+          <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Hooman initializes local governance policies, org directory, and executive workflows under <code>.hooman/</code>.</p>
+          <div class="field">
+            <label for="wiz-company">Company name</label>
+            <input id="wiz-company" value="\${esc(wizardForm.companyName)}" placeholder="Acme Corp" />
+          </div>
+          <div class="field">
+            <label for="wiz-budget">Daily AI spend guardrail (USD, optional)</label>
+            <input id="wiz-budget" type="number" min="1" step="1" value="\${esc(wizardForm.dailyBudgetUsd)}" placeholder="10" />
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-ghost" onclick="closeSetupWizard(true)">Dismiss &amp; explore</button>
+            <button class="btn btn-primary" onclick="wizardNextFromStep1()">Continue</button>
+          </div>\`;
+      } else if (wizardStep === 2) {
+        stepHtml = \`
+          <div style="font-size:14px;font-weight:600;margin-bottom:4px;">Pick AI provider &amp; credentials</div>
+          <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Saved directly to your local Hooman config. API keys never leave your machine or appear in status responses.</p>
+          <div class="field">
+            <label for="wiz-provider">AI provider</label>
+            <select id="wiz-provider" onchange="onWizardProviderChange(this.value)">
+              \${Object.entries(PROVIDER_DEFAULTS).map(([id, info]) =>
+                "<option value='" + id + "'" + (wizardForm.provider === id ? " selected" : "") + ">" + esc(info.label) + "</option>"
+              ).join("")}
+            </select>
+          </div>
+          \${meta.needsKey ? \`
+          <div class="field">
+            <label for="wiz-apikey">API key</label>
+            <input id="wiz-apikey" type="password" value="\${esc(wizardForm.apiKey)}" placeholder="Paste your provider API key" />
+          </div>\` : ""}
+          <div class="field">
+            <label for="wiz-model">Default model ID</label>
+            <input id="wiz-model" value="\${esc(wizardForm.modelId)}" placeholder="\${esc(meta.model)}" />
+          </div>
+          \${meta.supportsBaseUrl ? \`
+          <div class="field">
+            <label for="wiz-baseurl">Custom base URL (optional)</label>
+            <input id="wiz-baseurl" value="\${esc(wizardForm.baseUrl)}" placeholder="https://api.example.com/v1" />
+          </div>\` : ""}
+          <div class="modal-footer">
+            <button class="btn" onclick="syncWizardInputs(); openSetupWizard(1)">Back</button>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-ghost" onclick="closeSetupWizard(true)">Dismiss &amp; explore</button>
+              <button class="btn btn-primary" onclick="wizardSaveStep2()">Save &amp; continue</button>
+            </div>
+          </div>\`;
+      } else {
+        stepHtml = \`
+          <div style="font-size:14px;font-weight:600;margin-bottom:4px;">Connect business tools</div>
+          <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Optional: connect Slack, Google Workspace, GitHub, or CRM tools now, or skip and configure them later under Connectors.</p>
+          <div class="list" style="max-height:260px;overflow-y:auto;">
+            \${wizardConnectors.slice(0, 6).map(c => \`
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--border);border-radius:6px;padding:8px 10px;">
+                <div>
+                  <div style="font-size:12.5px;font-weight:600;">\${esc(c.name)} <span class="pill \${c.configured ? "connected" : "pending"}">\${c.configured ? "Connected" : "Optional"}</span></div>
+                  <div style="font-size:11.5px;color:var(--muted);">\${esc(c.description)}</div>
+                </div>
+                \${c.fields.length > 0 ? "<button class='btn' onclick='configureConnector(\\"" + c.id + "\\", true)'>Configure</button>" : ""}
+              </div>
+            \`).join("") || "<div style='font-size:12px;color:var(--muted);'>No connectors available.</div>"}
+          </div>
+          <div class="modal-footer">
+            <button class="btn" onclick="openSetupWizard(2)">Back</button>
+            <button class="btn btn-primary" onclick="closeSetupWizard(true); render();">Finish setup</button>
+          </div>\`;
+      }
+
+      body.innerHTML = \`
+        <div class="modal-header">
+          <div class="brand"><span class="dot"></span>First-run setup wizard</div>
+          <button class="btn btn-ghost" onclick="closeSetupWizard(true)">Dismiss</button>
+        </div>
+        <div class="stepper">
+          <div class="step-item \${wizardStep === 1 ? "active" : wizardStep > 1 ? "done" : ""}">1. Company</div>
+          <div class="step-item \${wizardStep === 2 ? "active" : wizardStep > 2 ? "done" : ""}">2. AI provider</div>
+          <div class="step-item \${wizardStep === 3 ? "active" : ""}">3. Connect tools</div>
+        </div>
+        \${wizardError ? "<div class='notice error'>" + esc(wizardError) + "</div>" : ""}
+        \${stepHtml}\`;
+    }
+
     async function refreshApprovalBadge() {
       try {
-        const data = await api("/api/approvals?status=pending");
+        const { data } = await api("/api/approvals?status=pending");
         const count = (data.approvals || []).length;
         const el = document.getElementById("tab-approvals");
         if (el) el.textContent = count > 0 ? "Approvals (" + count + ")" : "Approvals";
@@ -191,30 +669,39 @@ export function renderConsoleHtml(): string {
     }
 
     async function render() {
+      if (authState.authEnabled && !authState.authenticated) {
+        renderAuthGate();
+        return;
+      }
       const root = document.getElementById("app");
       await refreshApprovalBadge();
 
       if (currentTab === "chat") {
-        const ov = await api("/api/overview");
+        const { data: ov } = await api("/api/overview");
         root.innerHTML = \`
+          \${!setupState.configured ? \`
+          <div class="notice info" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <span>Workspace setup is incomplete. Connect your AI provider to unlock full executive automation.</span>
+            <button class="btn btn-primary" onclick="openSetupWizard(1)">Open setup wizard</button>
+          </div>\` : ""}
           <div class="grid">
             <div class="card">
               <div class="label">Quick executive actions</div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
-                <button class="btn btn-primary" onclick="runBriefNow()">Run Morning Brief</button>
-                <button class="btn" onclick="switchTab('chief')">Meeting Writeback</button>
-                <button class="btn" onclick="switchTab('connectors')">Connect Tools</button>
+                <button class="btn btn-primary" onclick="runBriefNow()">Run morning brief</button>
+                <button class="btn" onclick="switchTab('chief')">Meeting writeback</button>
+                <button class="btn" onclick="switchTab('connectors')">Connect tools</button>
               </div>
             </div>
             <div class="card"><div class="label">Company memory</div><div class="value">\${ov.knowledgeCount} records</div></div>
-            <div class="card"><div class="label">Today AI spend</div><div class="value">$\${Number(ov.todaySpend.costUsd || 0).toFixed(4)}</div></div>
+            <div class="card"><div class="label">Today AI spend</div><div class="value">$\${Number(ov.todaySpend?.costUsd || 0).toFixed(4)}</div></div>
             <div class="card"><div class="label">Guardrail rules / hooks</div><div class="value">\${ov.policyRules} / \${ov.hookCount}</div></div>
           </div>
           <div class="card">
             <div class="label">Ask Hooman (grounded in your company knowledge, workflows &amp; connectors)</div>
             <div class="chat-box" id="chat-log">
               \${chatHistory.length === 0
-                ? "<div style='color:var(--muted);font-size:12.5px;'>Ask a question about decisions, open follow-ups, projects, or company policies — or click <strong>Run Morning Brief</strong> above.</div>"
+                ? "<div style='color:var(--muted);font-size:12.5px;'>Ask a question about decisions, open follow-ups, projects, or company policies — or click <strong>Run morning brief</strong> above.</div>"
                 : chatHistory.map(m => "<div class='msg " + m.role + "'><strong>" + (m.role === "user" ? "You" : "Hooman (" + esc(m.mode || "briefing") + ")") + ":</strong>\\n" + esc(m.text) + "</div>").join("")}
             </div>
             <div class="toolbar" style="margin-bottom:0;">
@@ -229,7 +716,7 @@ export function renderConsoleHtml(): string {
             </div>
           </div>\`;
       } else if (currentTab === "approvals") {
-        const data = await api("/api/approvals");
+        const { data } = await api("/api/approvals");
         const list = data.approvals || [];
         root.innerHTML = \`
           <div class="list">\${list.map(a => \`
@@ -249,28 +736,62 @@ export function renderConsoleHtml(): string {
               <p style="font-size:13px;margin:8px 0 4px;">\${esc(a.summary)}</p>
               <div class="label">\${a.createdAt}\${a.note ? " · Note: " + esc(a.note) : ""}</div>
             </div>
-          \`).join("") || "<div class='card'>No items waiting in your Approval Inbox. High-risk actions and draft follow-ups will appear here for 1-click sign-off.</div>"}</div>\`;
+          \`).join("") || "<div class='card'>No items waiting in your approval inbox. High-risk actions and draft follow-ups will appear here for 1-click sign-off.</div>"}</div>\`;
       } else if (currentTab === "chief") {
+        const digestMd = digestState.markdown || latestBrief || "";
         root.innerHTML = \`
           <div class="grid">
             <div class="card">
-              <div class="label">Morning Brief</div>
+              <div class="label">Morning brief</div>
               <p style="font-size:12.5px;color:var(--muted);">Synthesizes open follow-ups, confirmed decisions, and daily AI spend into a cited report.</p>
-              <button class="btn btn-primary" onclick="runBriefNow()">Generate Morning Brief</button>
+              <button class="btn btn-primary" onclick="runBriefNow()">Generate morning brief</button>
               \${latestBrief ? "<pre>" + esc(latestBrief) + "</pre>" : ""}
             </div>
             <div class="card">
-              <div class="label">Meeting Notes Writeback</div>
-              <input id="mtg-title" placeholder="Meeting title (e.g. Weekly Leadership Sync)" style="width:100%;margin-bottom:8px;" />
-              <textarea id="mtg-notes" placeholder="Paste meeting notes or transcript. Lines starting with Decision: or Action: are automatically indexed..."></textarea>
-              <div style="margin-top:8px;">
-                <button class="btn btn-primary" onclick="submitMeeting()">Save &amp; Extract Knowledge</button>
+              <div class="label">Meeting notes writeback</div>
+              <div class="field">
+                <label for="mtg-title">Meeting title</label>
+                <input id="mtg-title" placeholder="Weekly leadership sync" />
+              </div>
+              <div class="field">
+                <label for="mtg-notes">Notes or transcript</label>
+                <textarea id="mtg-notes" placeholder="Paste meeting notes or transcript. Lines starting with Decision: or Action: are automatically indexed..."></textarea>
+              </div>
+              <button class="btn btn-primary" onclick="submitMeeting()">Save &amp; extract knowledge</button>
+            </div>
+            <div class="card">
+              <div class="label">Send digest</div>
+              <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Deliver your executive morning brief or update directly to Slack, Microsoft Teams, or an email webhook.</p>
+              \${digestState.status ? "<div class='notice " + esc(digestState.statusType) + "'>" + esc(digestState.status) + "</div>" : ""}
+              <div class="field">
+                <label for="digest-channel">Channel</label>
+                <select id="digest-channel">
+                  <option value="slack"\${digestState.channel === "slack" ? " selected" : ""}>Slack webhook</option>
+                  <option value="teams"\${digestState.channel === "teams" ? " selected" : ""}>Microsoft Teams webhook</option>
+                  <option value="email"\${digestState.channel === "email" ? " selected" : ""}>Email webhook</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="digest-webhook">Webhook URL</label>
+                <input id="digest-webhook" value="\${esc(digestState.webhookUrl)}" placeholder="https://hooks.slack.com/services/..." />
+              </div>
+              <div class="field">
+                <label for="digest-title">Digest title</label>
+                <input id="digest-title" value="\${esc(digestState.title)}" placeholder="Executive Morning Brief" />
+              </div>
+              <div class="field">
+                <label for="digest-markdown">Markdown content</label>
+                <textarea id="digest-markdown" placeholder="Generate a morning brief or enter markdown summary...">\${esc(digestMd)}</textarea>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary" onclick="sendDigestNow()">Send digest</button>
+                \${latestBrief ? "<button class='btn' onclick='useLatestBriefInDigest()'>Use latest brief</button>" : ""}
               </div>
             </div>
           </div>\`;
       } else if (currentTab === "knowledge") {
         const q = document.getElementById("k-search")?.value || "";
-        const data = await api("/api/knowledge" + (q ? "?q=" + encodeURIComponent(q) : ""));
+        const { data } = await api("/api/knowledge" + (q ? "?q=" + encodeURIComponent(q) : ""));
         root.innerHTML = \`
           <div class="toolbar">
             <input id="k-search" placeholder="Search people, projects, companies, decisions..." value="\${esc(q)}" onkeydown="if(event.key==='Enter')render()" />
@@ -295,7 +816,7 @@ export function renderConsoleHtml(): string {
             </div>
           \`).join("") || "<div class='card'>No matching knowledge records.</div>"}</div>\`;
       } else if (currentTab === "workflows") {
-        const [wfData, artData] = await Promise.all([api("/api/workflows"), api("/api/artifacts")]);
+        const [{ data: wfData }, { data: artData }] = await Promise.all([api("/api/workflows"), api("/api/artifacts")]);
         root.innerHTML = \`
           <div class="card" style="margin-bottom:14px;">
             <div class="label">Saved workflows (.hooman/workflows/)</div>
@@ -315,7 +836,7 @@ export function renderConsoleHtml(): string {
             </div>
           \`).join("") || "<div class='card'>No durable artifacts saved yet.</div>"}</div>\`;
       } else if (currentTab === "connectors") {
-        const data = await api("/api/connectors");
+        const { data } = await api("/api/connectors");
         root.innerHTML = \`
           <div class="grid">\${(data.connectors || []).map(c => \`
             <div class="card">
@@ -330,7 +851,7 @@ export function renderConsoleHtml(): string {
             </div>
           \`).join("")}</div>\`;
       } else if (currentTab === "governance") {
-        const [gov, ov] = await Promise.all([api("/api/governance"), api("/api/overview")]);
+        const [{ data: gov }, { data: ov }] = await Promise.all([api("/api/governance"), api("/api/overview")]);
         root.innerHTML = \`
           <div class="grid">
             <div class="card"><div class="label">Secret scan</div><div class="value">\${gov.policy.secretScan.enabled ? "Enabled" : "Disabled"}</div></div>
@@ -353,6 +874,7 @@ export function renderConsoleHtml(): string {
 
     function switchTab(tab) {
       currentTab = tab;
+      showNotice("");
       document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
       render();
     }
@@ -365,7 +887,7 @@ export function renderConsoleHtml(): string {
       chatHistory.push({ role: "user", mode, text: message });
       input.value = "";
       render();
-      const res = await api("/api/chat", {
+      const { data: res } = await api("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ message, mode }),
@@ -375,10 +897,45 @@ export function renderConsoleHtml(): string {
     }
 
     async function runBriefNow() {
-      const res = await api("/api/chief-of-staff/morning-brief", { method: "POST" });
+      const { ok, data: res } = await api("/api/chief-of-staff/morning-brief", { method: "POST" });
+      if (!ok) return;
       latestBrief = res.brief || "";
+      if (!digestState.markdown) digestState.markdown = latestBrief;
       if (currentTab === "chat") {
         chatHistory.push({ role: "assistant", mode: "report-only", text: latestBrief });
+      }
+      render();
+    }
+
+    function useLatestBriefInDigest() {
+      digestState.markdown = latestBrief;
+      digestState.status = null;
+      render();
+    }
+
+    async function sendDigestNow() {
+      const channel = document.getElementById("digest-channel")?.value || "slack";
+      const webhookUrl = document.getElementById("digest-webhook")?.value?.trim() || "";
+      const title = document.getElementById("digest-title")?.value?.trim() || "Executive Morning Brief";
+      const markdown = document.getElementById("digest-markdown")?.value?.trim() || "";
+      digestState = { ...digestState, channel, webhookUrl, title, markdown, status: null };
+      if (!webhookUrl || !markdown) {
+        digestState.status = "Webhook URL and markdown content are required.";
+        digestState.statusType = "error";
+        render();
+        return;
+      }
+      const { ok, data } = await api("/api/chief-of-staff/deliver", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ channel, webhookUrl, title, markdown }),
+      });
+      if (ok && data.ok) {
+        digestState.status = "Digest delivered via " + channel + ".";
+        digestState.statusType = "success";
+      } else {
+        digestState.status = data.error || "Digest delivery failed.";
+        digestState.statusType = "error";
       }
       render();
     }
@@ -387,12 +944,14 @@ export function renderConsoleHtml(): string {
       const title = document.getElementById("mtg-title")?.value?.trim() || "Meeting Notes";
       const notes = document.getElementById("mtg-notes")?.value?.trim() || "";
       if (!notes) return;
-      const res = await api("/api/chief-of-staff/meeting-writeback", {
+      const { ok, data: res } = await api("/api/chief-of-staff/meeting-writeback", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ title, notes, enqueueFollowUps: true }),
       });
-      alert("Saved meeting artifact and " + (res.recordsCreated?.length || 0) + " knowledge record(s).");
+      if (ok) {
+        showNotice("Saved meeting artifact and " + (res.recordsCreated?.length || 0) + " knowledge record(s).", "success");
+      }
       render();
     }
 
@@ -406,17 +965,19 @@ export function renderConsoleHtml(): string {
     }
 
     async function runWf(name) {
-      const res = await api("/api/workflows/run", {
+      const { ok, data: res } = await api("/api/workflows/run", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      alert("Workflow " + name + ": " + (res.ok ? "passed" : "failed"));
+      if (ok) {
+        showNotice("Workflow " + name + ": " + (res.ok ? "passed" : "failed"), res.ok ? "success" : "error");
+      }
       render();
     }
 
-    async function configureConnector(id) {
-      const data = await api("/api/connectors");
+    async function configureConnector(id, inWizard) {
+      const { data } = await api("/api/connectors");
       const conn = (data.connectors || []).find(c => c.id === id);
       if (!conn) return;
       const env = {};
@@ -425,12 +986,19 @@ export function renderConsoleHtml(): string {
         if (val === null) return;
         if (val.trim()) env[field.key] = val.trim();
       }
-      await api("/api/connectors/configure", {
+      const { ok } = await api("/api/connectors/configure", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id, env }),
       });
-      render();
+      if (ok) {
+        showNotice("Saved connector " + conn.name + ".", "success");
+      }
+      if (inWizard) {
+        await refreshWizardConnectors();
+      } else {
+        render();
+      }
     }
 
     async function flagWrong(id) {
@@ -447,10 +1015,21 @@ export function renderConsoleHtml(): string {
       render();
     }
 
+    async function bootstrap() {
+      const res = await fetch("/api/auth/me");
+      authState = await res.json();
+      renderAuthGate();
+      if (authState.authEnabled && !authState.authenticated) {
+        return;
+      }
+      await loadSetupStatus();
+      await render();
+    }
+
     document.querySelectorAll(".tab").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
-    render();
+    bootstrap();
   </script>
 </body>
 </html>`;
