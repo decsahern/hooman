@@ -55,6 +55,7 @@ import { createPromptCachePlugin } from "./prompt-cache-plugin.js";
 import { createGitignoreGuardPlugin } from "./gitignore-guard-plugin.js";
 import { createPolicyIntervention } from "../policy/index.js";
 import { createHooksInterventions, createHooksPlugin } from "../hooks/index.js";
+import { createGovernancePlugin } from "../governance/index.js";
 import {
   createSessionTitlePlugin,
   type SessionTitleCallback,
@@ -343,6 +344,7 @@ export async function create(
       sessionTitlePlugin,
       gitignoreGuardPlugin,
       createHooksPlugin(),
+      createGovernancePlugin(),
       ...contextPlugins,
     ],
     interventions: [

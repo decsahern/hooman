@@ -9,8 +9,10 @@ import type { BaseModelConfig, Model } from "@strands-agents/sdk";
 import { z } from "zod";
 import type { ModelTier } from "../config.js";
 import { createHooksInterventions } from "../hooks/index.js";
+import { WorktreeManager } from "../isolation/index.js";
 import { createPolicyIntervention } from "../policy/index.js";
 import { getModeState } from "../state/session-mode.js";
+import { getCwd, runWithCwd } from "../utils/cwd-context.js";
 import type { ResolvedLlmInputModality } from "../utils/model-metadata.js";
 import type { ResolvedLlmMetadata } from "../utils/metadata.js";
 import { toAdditiveUsage } from "../utils/usage.js";
@@ -199,11 +201,46 @@ async function runSingleSubagent(
     if (modality) {
       setLlmModality(child, modality);
     }
-    const response = context.agent.cancelSignal
-      ? await child.invoke(input.query, {
-          cancelSignal: context.agent.cancelSignal,
-        })
-      : await child.invoke(input.query);
+    const invokeChild = () =>
+      context.agent.cancelSignal
+        ? child.invoke(input.query, {
+            cancelSignal: context.agent.cancelSignal,
+          })
+        : child.invoke(input.query);
+
+    let response;
+    let worktreeNote = "";
+    if (!kind.readOnly && kind.isolation === "worktree") {
+      const repoDir = getCwd();
+      const wtManager = new WorktreeManager();
+      const wt = await wtManager.createWorktree({
+        repoDir,
+        slug: `subagent-${kind.id}`,
+      });
+      try {
+        response = await runWithCwd(wt.path, invokeChild);
+        const diff = await wtManager.diffWorktree(wt.path);
+        if (diff.changedFiles.length === 0) {
+          await wtManager.removeWorktree(repoDir, wt.path, {
+            branch: wt.branch,
+            deleteBranch: true,
+          });
+        } else {
+          worktreeNote = `\n\n[Worktree isolation: branch \`${wt.branch}\` at \`${wt.path}\`; changed ${diff.changedFiles.length} file(s): ${diff.changedFiles.join(", ")}]`;
+        }
+      } catch (err) {
+        await wtManager
+          .removeWorktree(repoDir, wt.path, {
+            branch: wt.branch,
+            deleteBranch: true,
+          })
+          .catch(() => {});
+        throw err;
+      }
+    } else {
+      response = await invokeChild();
+    }
+
     const usage = response.metrics?.accumulatedUsage;
     if (usage && usage.totalTokens > 0) {
       await emitSubagentUsage(context.agent, {
@@ -213,7 +250,7 @@ async function runSingleSubagent(
         metadata: await options.resolveMetadata(modelName),
       });
     }
-    return { ok: true, output: extractText(response) };
+    return { ok: true, output: `${extractText(response)}${worktreeNote}` };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return {

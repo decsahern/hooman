@@ -26,3 +26,9 @@ export {
   createKnowledgeTools,
 } from "./tools.js";
 export { startKnowledgeMcpServer } from "./mcp-server.js";
+export {
+  computeTextEmbedding,
+  embedKnowledgeText,
+  setEmbeddingProvider,
+  type EmbeddingProvider,
+} from "./embeddings.js";

@@ -47,7 +47,7 @@ describe("self-hosted local enterprise operator console", () => {
       const base = `http://${host}:${port}`;
       const htmlRes = await fetch(`${base}/`);
       expect(htmlRes.status).toBe(200);
-      expect(await htmlRes.text()).toContain("Hooman Operator Console");
+      expect(await htmlRes.text()).toContain("Hooman CEO Cockpit");
 
       const overview = (await (await fetch(`${base}/api/overview`)).json()) as {
         knowledgeCount: number;

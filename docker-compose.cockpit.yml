@@ -1,0 +1,23 @@
+services:
+  hooman-cockpit:
+    image: ghcr.io/vaibhavpandeyvpz/hooman:latest
+    container_name: hooman-cockpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4173:4173"
+    volumes:
+      - hooman-data:/home/hooman/.hooman
+      - "${PWD}:/workspace"
+    command: ["cockpit", "--port", "4173"]
+
+  hooman-daemon:
+    image: ghcr.io/vaibhavpandeyvpz/hooman:latest
+    container_name: hooman-daemon
+    restart: unless-stopped
+    volumes:
+      - hooman-data:/home/hooman/.hooman
+      - "${PWD}:/workspace"
+    command: ["daemon", "--no-dashboard"]
+
+volumes:
+  hooman-data:

@@ -69,6 +69,19 @@ export const HARNESS_SLASH_COMMANDS: readonly HarnessCommandSpec[] = [
     kind: "control",
   },
   {
+    name: "morning-brief",
+    description:
+      "Generate a grounded Chief-of-Staff Morning Brief from knowledge & spend.",
+    kind: "control",
+  },
+  {
+    name: "meeting",
+    description:
+      "Save meeting notes into Knowledge Brain (Decisions, Follow-ups, People).",
+    input: { hint: "<title> | <notes>" },
+    kind: "control",
+  },
+  {
     name: "compound",
     description:
       "Distill session learnings into AGENTS.md, skills, hooks, or policy.",
@@ -449,6 +462,32 @@ export async function runHarnessControlCommand(
       return handleWorkflowCommand(args, options.cwd);
     case "hooks":
       return handleHooksCommand(args, options.cwd);
+    case "morning-brief": {
+      const { generateMorningBrief } =
+        await import("../chief-of-staff/index.js");
+      const res = generateMorningBrief({ cwd: options.cwd });
+      return `${res.brief}\n\nSaved durable artifact: \`${res.artifact.filePath}\``;
+    }
+    case "meeting": {
+      const trimmed = args.trim();
+      if (!trimmed) {
+        return "Usage: `/meeting <Meeting Title> | <notes with Decision: ... or Action: ...>`";
+      }
+      const sep = trimmed.indexOf("|");
+      const title =
+        sep >= 0
+          ? trimmed.slice(0, sep).trim() || "Meeting Notes"
+          : "Meeting Notes";
+      const notes = sep >= 0 ? trimmed.slice(sep + 1).trim() : trimmed;
+      const { processMeetingWriteback } =
+        await import("../chief-of-staff/index.js");
+      const res = processMeetingWriteback({ cwd: options.cwd, title, notes });
+      return [
+        `Indexed meeting **${title}** (\`${res.artifact.filePath}\`)`,
+        `- Knowledge records saved: ${res.recordsCreated.length}`,
+        `- Follow-ups captured: ${res.draftFollowUps.length}`,
+      ].join("\n");
+    }
     default:
       return `Unknown command "/${name}".`;
   }

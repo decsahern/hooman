@@ -20,6 +20,7 @@ export type SubagentKindConfig = {
   readOnly: boolean;
   inheritBasePrompt: boolean;
   modelTier?: ModelTier;
+  isolation?: "none" | "worktree";
   sourcePath?: string;
   custom?: boolean;
 };
@@ -103,6 +104,7 @@ const CustomSubagentFrontmatterSchema = z.object({
   description: z.string().trim().min(1),
   modelTier: z.enum(MODEL_TIERS).optional(),
   readOnly: z.boolean().optional(),
+  isolation: z.enum(["none", "worktree"]).optional(),
   tools: z.array(z.string().trim().min(1)).optional(),
   inheritBasePrompt: z.boolean().optional(),
 });
@@ -216,6 +218,7 @@ function loadCustomSubagentsFromDir(dir: string): LoadedCustomSubagent[] {
           readOnly,
           inheritBasePrompt: fm.data.inheritBasePrompt ?? true,
           modelTier: fm.data.modelTier,
+          isolation: fm.data.isolation ?? "none",
           sourcePath: filePath,
           custom: true,
         },

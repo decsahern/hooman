@@ -1073,6 +1073,45 @@ program
   });
 
 program
+  .command("cockpit")
+  .description(
+    "Zero-terminal CEO Business Cockpit: auto-initializes workspace if needed, launches the Operator Console, and opens it in your browser.",
+  )
+  .option(
+    "--name <org>",
+    "Organization name when initializing.",
+    "Organization",
+  )
+  .option("--port <port>", "Port to bind on 127.0.0.1.", "4173")
+  .action(async (options: { name: string; port: string }) => {
+    const { existsSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const cwd = process.cwd();
+    if (!existsSync(join(cwd, ".hooman"))) {
+      initOrgWorkspace({
+        targetDir: cwd,
+        orgName: options.name,
+        preset: "full",
+      });
+    }
+    const { createConsoleServer } = await import("./console/index.js");
+    const { openExternalBrowser } = await import("./core/utils/browser.js");
+    const port = Number.parseInt(options.port, 10) || 4173;
+    const srv = createConsoleServer({ cwd, port });
+    const bound = await srv.start();
+    const url = `http://${bound.host}:${bound.port}`;
+    console.log(`Hooman CEO Cockpit running at ${url}`);
+    await openExternalBrowser(url).catch(() => {});
+    await new Promise<void>((resolve) => {
+      const stop = () => resolve();
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    await srv.close();
+    finalizeExit(0);
+  });
+
+program
   .command("eval")
   .description("Run a deterministic harness evaluation suite JSON file.")
   .argument("<file>", "Path to EvalSuite JSON file.")

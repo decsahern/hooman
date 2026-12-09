@@ -1,10 +1,43 @@
+export function renderConsoleSvgIcon(): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#0f1419"/>
+  <circle cx="32" cy="32" r="20" fill="#0091cd"/>
+  <path d="M22 21v22M42 21v22M22 32h20" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+</svg>`;
+}
+
+export function renderConsoleManifest(): string {
+  return JSON.stringify(
+    {
+      name: "Hooman CEO Cockpit",
+      short_name: "Hooman",
+      start_url: "/",
+      display: "standalone",
+      background_color: "#0f1419",
+      theme_color: "#0091cd",
+      icons: [
+        {
+          src: "/icon.svg",
+          sizes: "64x64",
+          type: "image/svg+xml",
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}
+
 export function renderConsoleHtml(): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Hooman Operator Console</title>
+  <meta name="theme-color" content="#0091cd" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <title>Hooman CEO Cockpit</title>
   <style>
     :root {
       --primary: #0091cd;
@@ -29,15 +62,17 @@ export function renderConsoleHtml(): string {
     }
     header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      padding: 14px 20px;
+      gap: 10px;
+      padding: 12px 20px;
       border-bottom: 1px solid var(--border);
       background: var(--panel);
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
     .dot { width: 10px; height: 10px; border-radius: 9999px; background: var(--primary); }
-    nav { display: flex; gap: 6px; }
+    nav { display: flex; flex-wrap: wrap; gap: 6px; }
     .tab {
       background: transparent;
       color: var(--muted);
@@ -48,8 +83,8 @@ export function renderConsoleHtml(): string {
       cursor: pointer;
     }
     .tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
-    main { max-width: 1120px; margin: 20px auto; padding: 0 20px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    main { max-width: 1120px; margin: 18px auto; padding: 0 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .card {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -58,17 +93,19 @@ export function renderConsoleHtml(): string {
     }
     .label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
     .value { font-size: 20px; font-weight: 600; }
-    .toolbar { display: flex; gap: 8px; margin-bottom: 14px; }
-    input, select {
+    .toolbar { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; }
+    input, select, textarea {
       background: var(--panel);
       color: var(--fg);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 7px 10px;
-      font-size: 12px;
-      height: 32px;
+      font-size: 12.5px;
+      font-family: inherit;
     }
+    input, select { height: 34px; }
     input { flex: 1; }
+    textarea { width: 100%; min-height: 110px; resize: vertical; }
     .btn {
       height: 32px;
       border-radius: 6px;
@@ -76,10 +113,13 @@ export function renderConsoleHtml(): string {
       font-size: 12px;
       cursor: pointer;
       border: 1px solid var(--border);
+      background: transparent;
+      color: var(--fg);
     }
     .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .btn-secondary { background: transparent; color: var(--fg); }
-    .btn-warn { background: transparent; color: var(--warning); border-color: var(--warning); }
+    .btn-success { color: var(--success); border-color: var(--success); }
+    .btn-warn { color: var(--warning); border-color: var(--warning); }
+    .btn-error { color: var(--error); border-color: var(--error); }
     .pill {
       display: inline-block;
       padding: 2px 7px;
@@ -89,10 +129,14 @@ export function renderConsoleHtml(): string {
       color: var(--info);
       margin-right: 4px;
     }
-    .pill.confirmed { color: var(--success); border-color: var(--success); }
-    .pill.candidate { color: var(--warning); border-color: var(--warning); }
-    .pill.superseded { color: var(--muted); }
+    .pill.confirmed, .pill.allowed, .pill.connected { color: var(--success); border-color: var(--success); }
+    .pill.candidate, .pill.pending { color: var(--warning); border-color: var(--warning); }
+    .pill.superseded, .pill.denied { color: var(--muted); }
     .list { display: flex; flex-direction: column; gap: 10px; }
+    .chat-box { max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+    .msg { padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap; }
+    .msg.user { background: #132230; border-color: var(--secondary); }
+    .msg.assistant { background: var(--panel); }
     pre {
       background: #0b0f13;
       padding: 10px;
@@ -101,114 +145,310 @@ export function renderConsoleHtml(): string {
       font-size: 12px;
       color: var(--info);
       margin: 8px 0 0;
+      white-space: pre-wrap;
     }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand"><span class="dot"></span>Hooman Operator Console</div>
+    <div class="brand"><span class="dot"></span>Hooman Business Cockpit</div>
     <nav>
-      <button class="tab active" data-tab="overview">Overview</button>
+      <button class="tab active" data-tab="chat">Home &amp; Chat</button>
+      <button class="tab" data-tab="approvals" id="tab-approvals">Approvals</button>
+      <button class="tab" data-tab="chief">Chief of Staff</button>
       <button class="tab" data-tab="knowledge">Knowledge &amp; Entities</button>
-      <button class="tab" data-tab="artifacts">Artifacts</button>
-      <button class="tab" data-tab="governance">Governance &amp; Packs</button>
+      <button class="tab" data-tab="workflows">Workflows &amp; Artifacts</button>
+      <button class="tab" data-tab="connectors">Connectors</button>
+      <button class="tab" data-tab="governance">Governance &amp; Spend</button>
     </nav>
   </header>
   <main id="app">Loading...</main>
   <script>
-    let currentTab = "overview";
+    let currentTab = "chat";
+    let chatHistory = [];
+    let latestBrief = "";
+
     async function api(path, opts) {
       const res = await fetch(path, opts);
       return res.json();
     }
+
+    function esc(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function refreshApprovalBadge() {
+      try {
+        const data = await api("/api/approvals?status=pending");
+        const count = (data.approvals || []).length;
+        const el = document.getElementById("tab-approvals");
+        if (el) el.textContent = count > 0 ? "Approvals (" + count + ")" : "Approvals";
+      } catch {}
+    }
+
     async function render() {
       const root = document.getElementById("app");
-      if (currentTab === "overview") {
-        const data = await api("/api/overview");
+      await refreshApprovalBadge();
+
+      if (currentTab === "chat") {
+        const ov = await api("/api/overview");
         root.innerHTML = \`
           <div class="grid">
-            <div class="card"><div class="label">Today spend</div><div class="value">$\${Number(data.todaySpend.costUsd || 0).toFixed(4)}</div></div>
-            <div class="card"><div class="label">Knowledge records</div><div class="value">\${data.knowledgeCount}</div></div>
-            <div class="card"><div class="label">Durable artifacts</div><div class="value">\${data.artifactCount}</div></div>
-            <div class="card"><div class="label">Policy rules / hooks</div><div class="value">\${data.policyRules} / \${data.hookCount}</div></div>
+            <div class="card">
+              <div class="label">Quick executive actions</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+                <button class="btn btn-primary" onclick="runBriefNow()">Run Morning Brief</button>
+                <button class="btn" onclick="switchTab('chief')">Meeting Writeback</button>
+                <button class="btn" onclick="switchTab('connectors')">Connect Tools</button>
+              </div>
+            </div>
+            <div class="card"><div class="label">Company memory</div><div class="value">\${ov.knowledgeCount} records</div></div>
+            <div class="card"><div class="label">Today AI spend</div><div class="value">$\${Number(ov.todaySpend.costUsd || 0).toFixed(4)}</div></div>
+            <div class="card"><div class="label">Guardrail rules / hooks</div><div class="value">\${ov.policyRules} / \${ov.hookCount}</div></div>
           </div>
           <div class="card">
-            <div class="label">Recent ledger events</div>
-            <div class="list">\${(data.recentEvents || []).map(e => \`
-              <div style="border-top:1px solid var(--border);padding-top:8px;font-size:12px;">
-                <span class="pill">\${e.eventType}</span>
-                <strong>\${e.profileId || "default"}</strong> · \${e.toolName || e.decision || ""} · <span style="color:var(--muted)">\${e.timestamp}</span>
+            <div class="label">Ask Hooman (grounded in your company knowledge, workflows &amp; connectors)</div>
+            <div class="chat-box" id="chat-log">
+              \${chatHistory.length === 0
+                ? "<div style='color:var(--muted);font-size:12.5px;'>Ask a question about decisions, open follow-ups, projects, or company policies — or click <strong>Run Morning Brief</strong> above.</div>"
+                : chatHistory.map(m => "<div class='msg " + m.role + "'><strong>" + (m.role === "user" ? "You" : "Hooman (" + esc(m.mode || "briefing") + ")") + ":</strong>\\n" + esc(m.text) + "</div>").join("")}
+            </div>
+            <div class="toolbar" style="margin-bottom:0;">
+              <select id="chat-mode">
+                <option value="report-only">Briefing (read-only)</option>
+                <option value="plan">Plan</option>
+                <option value="review">Review (read-only)</option>
+                <option value="agent">Action</option>
+              </select>
+              <input id="chat-input" placeholder="Ask anything or give an instruction..." onkeydown="if(event.key==='Enter')sendChat()" />
+              <button class="btn btn-primary" onclick="sendChat()">Send</button>
+            </div>
+          </div>\`;
+      } else if (currentTab === "approvals") {
+        const data = await api("/api/approvals");
+        const list = data.approvals || [];
+        root.innerHTML = \`
+          <div class="list">\${list.map(a => \`
+            <div class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div>
+                  <span class="pill \${a.status}">\${a.status}</span>
+                  \${a.toolName ? "<span class='pill'>" + esc(a.toolName) + "</span>" : ""}
+                  <strong>\${esc(a.title)}</strong>
+                </div>
+                \${a.status === "pending" ? \`
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-success" onclick="decideApproval('\${a.id}', 'allow')">Approve</button>
+                  <button class="btn btn-error" onclick="decideApproval('\${a.id}', 'deny')">Deny</button>
+                </div>\` : ""}
               </div>
-            \`).join("") || "<div style='color:var(--muted);font-size:12px;'>No ledger events yet.</div>"}</div>
+              <p style="font-size:13px;margin:8px 0 4px;">\${esc(a.summary)}</p>
+              <div class="label">\${a.createdAt}\${a.note ? " · Note: " + esc(a.note) : ""}</div>
+            </div>
+          \`).join("") || "<div class='card'>No items waiting in your Approval Inbox. High-risk actions and draft follow-ups will appear here for 1-click sign-off.</div>"}</div>\`;
+      } else if (currentTab === "chief") {
+        root.innerHTML = \`
+          <div class="grid">
+            <div class="card">
+              <div class="label">Morning Brief</div>
+              <p style="font-size:12.5px;color:var(--muted);">Synthesizes open follow-ups, confirmed decisions, and daily AI spend into a cited report.</p>
+              <button class="btn btn-primary" onclick="runBriefNow()">Generate Morning Brief</button>
+              \${latestBrief ? "<pre>" + esc(latestBrief) + "</pre>" : ""}
+            </div>
+            <div class="card">
+              <div class="label">Meeting Notes Writeback</div>
+              <input id="mtg-title" placeholder="Meeting title (e.g. Weekly Leadership Sync)" style="width:100%;margin-bottom:8px;" />
+              <textarea id="mtg-notes" placeholder="Paste meeting notes or transcript. Lines starting with Decision: or Action: are automatically indexed..."></textarea>
+              <div style="margin-top:8px;">
+                <button class="btn btn-primary" onclick="submitMeeting()">Save &amp; Extract Knowledge</button>
+              </div>
+            </div>
           </div>\`;
       } else if (currentTab === "knowledge") {
         const q = document.getElementById("k-search")?.value || "";
         const data = await api("/api/knowledge" + (q ? "?q=" + encodeURIComponent(q) : ""));
         root.innerHTML = \`
           <div class="toolbar">
-            <input id="k-search" placeholder="Search people, projects, companies, decisions..." value="\${q.replace(/"/g, "&quot;")}" />
+            <input id="k-search" placeholder="Search people, projects, companies, decisions..." value="\${esc(q)}" onkeydown="if(event.key==='Enter')render()" />
             <button class="btn btn-primary" onclick="render()">Search</button>
           </div>
           <div class="list">\${(data.records || []).map(r => \`
             <div class="card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                 <div>
-                  <span class="pill">\${r.type}</span>
-                  <span class="pill \${r.status}">\${r.status}</span>
-                  <span class="pill">\${r.authority}</span>
-                  <strong>\${r.title}</strong>
+                  <span class="pill">\${esc(r.type)}</span>
+                  <span class="pill \${esc(r.status)}">\${esc(r.status)}</span>
+                  <span class="pill">\${esc(r.authority)}</span>
+                  <strong>\${esc(r.title)}</strong>
                 </div>
                 <div style="display:flex;gap:6px;">
                   <button class="btn btn-warn" onclick="flagWrong('\${r.id}')">Flag wrong</button>
-                  <button class="btn btn-secondary" onclick="confirmFix('\${r.id}')">Confirm correction</button>
+                  <button class="btn" onclick="confirmFix('\${r.id}')">Confirm correction</button>
                 </div>
               </div>
-              <p style="font-size:13px;margin:8px 0 4px;">\${r.compiledTruth}</p>
-              <div class="label">Source: \${r.source} · Updated: \${r.updatedAt}</div>
+              <p style="font-size:13px;margin:8px 0 4px;">\${esc(r.compiledTruth)}</p>
+              <div class="label">Source: \${esc(r.source)} · Updated: \${esc(r.updatedAt)}</div>
             </div>
           \`).join("") || "<div class='card'>No matching knowledge records.</div>"}</div>\`;
-      } else if (currentTab === "artifacts") {
-        const data = await api("/api/artifacts");
+      } else if (currentTab === "workflows") {
+        const [wfData, artData] = await Promise.all([api("/api/workflows"), api("/api/artifacts")]);
         root.innerHTML = \`
-          <div class="list">\${(data.artifacts || []).map(a => \`
+          <div class="card" style="margin-bottom:14px;">
+            <div class="label">Saved workflows (.hooman/workflows/)</div>
+            <div class="list">\${(wfData.workflows || []).map(w => \`
+              <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding-top:8px;">
+                <div><strong>\${esc(w.definition.name)}</strong> <span style="color:var(--muted);font-size:12px;">\${esc(w.definition.description || "")}</span></div>
+                <button class="btn btn-primary" onclick="runWf('\${esc(w.id)}')">Run workflow</button>
+              </div>
+            \`).join("") || "<div style='color:var(--muted);font-size:12px;'>No workflows configured yet.</div>"}</div>
+          </div>
+          <div class="list">\${(artData.artifacts || []).map(a => \`
             <div class="card">
-              <span class="pill">\${a.type}</span>
-              <strong>\${a.title}</strong>
-              <p style="font-size:12.5px;color:var(--muted);margin:6px 0;">\${a.preview}</p>
-              <div class="label">\${a.filePath} · \${a.createdAt}</div>
+              <span class="pill">\${esc(a.type)}</span>
+              <strong>\${esc(a.title)}</strong>
+              <p style="font-size:12.5px;color:var(--muted);margin:6px 0;">\${esc(a.preview)}</p>
+              <div class="label">\${esc(a.filePath)} · \${esc(a.createdAt)}</div>
             </div>
           \`).join("") || "<div class='card'>No durable artifacts saved yet.</div>"}</div>\`;
+      } else if (currentTab === "connectors") {
+        const data = await api("/api/connectors");
+        root.innerHTML = \`
+          <div class="grid">\${(data.connectors || []).map(c => \`
+            <div class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="pill">\${esc(c.category)}</span>
+                <span class="pill \${c.configured ? "connected" : "pending"}">\${c.configured ? "Connected" : "Needs setup"}</span>
+              </div>
+              <div style="font-weight:600;margin:8px 0 4px;">\${esc(c.name)}</div>
+              <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">\${esc(c.description)}</p>
+              <div class="label">\${esc(c.setupHint)}</div>
+              \${c.fields.length > 0 ? "<button class='btn btn-primary' style='margin-top:8px;' onclick='configureConnector(\\"" + c.id + "\\")'>Configure</button>" : ""}
+            </div>
+          \`).join("")}</div>\`;
       } else if (currentTab === "governance") {
-        const data = await api("/api/governance");
+        const [gov, ov] = await Promise.all([api("/api/governance"), api("/api/overview")]);
         root.innerHTML = \`
           <div class="grid">
-            <div class="card"><div class="label">Secret scan</div><div class="value">\${data.policy.secretScan.enabled ? "Enabled" : "Disabled"}</div></div>
-            <div class="card"><div class="label">Deny rules</div><div class="value">\${data.policy.deny.length}</div></div>
-            <div class="card"><div class="label">Installed packs</div><div class="value">\${data.packs.length}</div></div>
-            <div class="card"><div class="label">Loaded profiles</div><div class="value">\${data.profiles.length}</div></div>
+            <div class="card"><div class="label">Secret scan</div><div class="value">\${gov.policy.secretScan.enabled ? "Enabled" : "Disabled"}</div></div>
+            <div class="card"><div class="label">Deny rules</div><div class="value">\${gov.policy.deny.length}</div></div>
+            <div class="card"><div class="label">Installed packs</div><div class="value">\${gov.packs.length}</div></div>
+            <div class="card"><div class="label">Loaded profiles</div><div class="value">\${gov.profiles.length}</div></div>
           </div>
-          <div class="card"><div class="label">Policy rules</div><pre>\${JSON.stringify(data.policy, null, 2)}</pre></div>\`;
+          <div class="card" style="margin-bottom:14px;">
+            <div class="label">Recent ledger events</div>
+            <div class="list">\${(ov.recentEvents || []).map(e => \`
+              <div style="border-top:1px solid var(--border);padding-top:6px;font-size:12px;">
+                <span class="pill">\${esc(e.eventType)}</span>
+                <strong>\${esc(e.profileId || "default")}</strong> · \${esc(e.toolName || e.decision || "")} · <span style="color:var(--muted)">\${esc(e.timestamp)}</span>
+              </div>
+            \`).join("") || "<div style='color:var(--muted);font-size:12px;'>No ledger events recorded yet.</div>"}</div>
+          </div>
+          <div class="card"><div class="label">Effective policy</div><pre>\${esc(JSON.stringify(gov.policy, null, 2))}</pre></div>\`;
       }
     }
+
+    function switchTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      render();
+    }
+
+    async function sendChat() {
+      const input = document.getElementById("chat-input");
+      const mode = document.getElementById("chat-mode")?.value || "report-only";
+      const message = (input?.value || "").trim();
+      if (!message) return;
+      chatHistory.push({ role: "user", mode, text: message });
+      input.value = "";
+      render();
+      const res = await api("/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message, mode }),
+      });
+      chatHistory.push({ role: "assistant", mode, text: res.reply || res.error || "Done." });
+      render();
+    }
+
+    async function runBriefNow() {
+      const res = await api("/api/chief-of-staff/morning-brief", { method: "POST" });
+      latestBrief = res.brief || "";
+      if (currentTab === "chat") {
+        chatHistory.push({ role: "assistant", mode: "report-only", text: latestBrief });
+      }
+      render();
+    }
+
+    async function submitMeeting() {
+      const title = document.getElementById("mtg-title")?.value?.trim() || "Meeting Notes";
+      const notes = document.getElementById("mtg-notes")?.value?.trim() || "";
+      if (!notes) return;
+      const res = await api("/api/chief-of-staff/meeting-writeback", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title, notes, enqueueFollowUps: true }),
+      });
+      alert("Saved meeting artifact and " + (res.recordsCreated?.length || 0) + " knowledge record(s).");
+      render();
+    }
+
+    async function decideApproval(id, decision) {
+      await api("/api/approvals/decide", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, decision }),
+      });
+      render();
+    }
+
+    async function runWf(name) {
+      const res = await api("/api/workflows/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      alert("Workflow " + name + ": " + (res.ok ? "passed" : "failed"));
+      render();
+    }
+
+    async function configureConnector(id) {
+      const data = await api("/api/connectors");
+      const conn = (data.connectors || []).find(c => c.id === id);
+      if (!conn) return;
+      const env = {};
+      for (const field of conn.fields) {
+        const val = prompt("Enter " + field.label + " (" + field.key + "):");
+        if (val === null) return;
+        if (val.trim()) env[field.key] = val.trim();
+      }
+      await api("/api/connectors/configure", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, env }),
+      });
+      render();
+    }
+
     async function flagWrong(id) {
       const reason = prompt("What is wrong with this entry?");
       if (!reason) return;
       await api("/api/knowledge/flag", { method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify({ recordId: id, reason }) });
       render();
     }
+
     async function confirmFix(id) {
       const correctedTruth = prompt("Enter the verified replacement truth:");
       if (!correctedTruth) return;
       await api("/api/knowledge/correct", { method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify({ recordId: id, correctedTruth }) });
       render();
     }
+
     document.querySelectorAll(".tab").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        currentTab = btn.dataset.tab;
-        render();
-      });
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
     render();
   </script>

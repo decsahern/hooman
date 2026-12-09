@@ -6,6 +6,10 @@ import {
 import { evaluatePolicy } from "./evaluator.js";
 import { loadEffectivePolicy, type LoadPolicyOptions } from "./loader.js";
 import type { EffectivePolicy } from "./schema.js";
+import {
+  readStringAppState,
+  recordGovernanceEvent,
+} from "../governance/plugin.js";
 
 const POLICY_REQUIRE_APPROVAL_KEY = "hooman.policyRequireApproval";
 
@@ -91,6 +95,14 @@ export class HoomanPolicyIntervention extends InterventionHandler {
     );
 
     if (result.decision === "deny") {
+      recordGovernanceEvent({
+        sessionId: readStringAppState(event.agent, "sessionId"),
+        actor: readStringAppState(event.agent, "userId"),
+        profileId: readStringAppState(event.agent, "hooman.profileId"),
+        eventType: "policy_deny",
+        toolName: event.toolUse.name,
+        decision: result.reason,
+      });
       return InterventionActions.deny(result.reason);
     }
 

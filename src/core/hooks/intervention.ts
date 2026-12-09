@@ -11,6 +11,7 @@ import { getCwd } from "../utils/cwd-context.js";
 import { loadEffectiveHooks, type LoadHooksOptions } from "./loader.js";
 import { runHookCommand } from "./runner.js";
 import type { EffectiveHooks, HookEntry } from "./schema.js";
+import { recordGovernanceEvent } from "../governance/plugin.js";
 
 export const STOP_HOOK_ATTEMPTS_KEY = "hooman.stopHookAttempts";
 const DEFAULT_STOP_MAX_RETRIES = 3;
@@ -106,6 +107,14 @@ export class HoomanPreToolHooksIntervention extends InterventionHandler {
           (result.timedOut
             ? `Hook "${label}" timed out.`
             : `Blocked by PreToolUse hook "${label}" (exit ${result.exitCode ?? "unknown"}).`);
+        recordGovernanceEvent({
+          sessionId,
+          actor: readStringAppState(event.agent, "userId"),
+          profileId: readStringAppState(event.agent, "hooman.profileId"),
+          eventType: "hook_block",
+          toolName: event.toolUse.name,
+          decision: detail,
+        });
         return InterventionActions.deny(detail);
       }
     }

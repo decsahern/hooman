@@ -7,3 +7,10 @@ export {
 } from "./ledger.js";
 export { BudgetCircuitBreaker, type BudgetCheckResult } from "./budgets.js";
 export { sanitizeChildEnv } from "./secrets.js";
+export {
+  createGovernancePlugin,
+  recordGovernanceEvent,
+  isLedgerEnabled,
+  resolveDailyBudgetUsd,
+  type GovernancePluginOptions,
+} from "./plugin.js";

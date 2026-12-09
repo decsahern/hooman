@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import matter from "gray-matter";
 import { knowledgeDbPath } from "../utils/paths.js";
+import { embedKnowledgeText } from "./embeddings.js";
 import {
   AUTHORITY_WEIGHTS,
   KnowledgeRecordInputSchema,
@@ -346,6 +347,11 @@ export class KnowledgeStore {
         ? (existing?.verifiedAt ?? now)
         : existing?.verifiedAt;
     const createdAt = existing?.createdAt ?? now;
+    const computedEmbedding =
+      parsed.embedding ??
+      embedKnowledgeText(
+        `${parsed.title} ${parsed.compiledTruth} ${parsed.tags.join(" ")}`,
+      );
 
     if (parsed.supersedesId && parsed.supersedesId !== id) {
       const prior = this.getRecord(parsed.supersedesId);
@@ -388,7 +394,7 @@ export class KnowledgeStore {
           parsed.entityScope,
           parsed.source,
           JSON.stringify(parsed.tags),
-          parsed.embedding ? JSON.stringify(parsed.embedding) : null,
+          JSON.stringify(computedEmbedding),
           now,
           verifiedAt ?? null,
           id,
@@ -423,7 +429,7 @@ export class KnowledgeStore {
           parsed.entityScope,
           parsed.source,
           JSON.stringify(parsed.tags),
-          parsed.embedding ? JSON.stringify(parsed.embedding) : null,
+          JSON.stringify(computedEmbedding),
           createdAt,
           now,
           verifiedAt ?? null,
@@ -609,14 +615,21 @@ export class KnowledgeStore {
     }
 
     const vectorRanks = new Map<string, number>();
-    if (options.queryEmbedding && options.queryEmbedding.length > 0) {
+    const effectiveQueryEmbedding =
+      options.queryEmbedding && options.queryEmbedding.length > 0
+        ? options.queryEmbedding
+        : query.trim()
+          ? embedKnowledgeText(query)
+          : undefined;
+    if (effectiveQueryEmbedding && effectiveQueryEmbedding.length > 0) {
+      const minSim = options.queryEmbedding ? 0.15 : 0.3;
       const scored = candidates
         .filter((c) => c.embedding && c.embedding.length > 0)
         .map((c) => ({
           id: c.id,
-          sim: cosineSimilarity(options.queryEmbedding!, c.embedding!),
+          sim: cosineSimilarity(effectiveQueryEmbedding, c.embedding!),
         }))
-        .filter((item) => item.sim > 0.15)
+        .filter((item) => item.sim > minSim)
         .sort((a, b) => b.sim - a.sim);
       scored.forEach((item, idx) => vectorRanks.set(item.id, idx + 1));
     }

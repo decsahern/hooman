@@ -25,6 +25,11 @@ import {
   loadDaemonProfiles,
   routeProfileForChannel,
 } from "./profiles/index.js";
+import {
+  createWebhookServer,
+  CronTriggerScheduler,
+  type WebhookRouteConfig,
+} from "./triggers/index.js";
 import { KeyedTurnQueue } from "./queue.js";
 import type { DaemonSessionRegistry } from "./session-registry.js";
 
@@ -316,6 +321,108 @@ export async function main(options: RunDaemonOptions): Promise<void> {
   );
   debug(`subscribed → ${formatSubscriptions(handle.subscriptions)}`);
 
+  // Live Cron & Webhook Trigger Bus from `.hooman/profiles/*.json`
+  const profiles = loadDaemonProfiles(
+    options.cwd ? `${options.cwd}/.hooman/profiles` : undefined,
+  );
+  const cronScheduler = new CronTriggerScheduler();
+  let cronTimer: NodeJS.Timeout | null = null;
+  const activeCronTriggers = profiles.flatMap((profile) =>
+    (profile.triggers?.cron ?? [])
+      .filter((t) => t.enabled)
+      .map((trigger) => ({ profile, trigger })),
+  );
+  if (activeCronTriggers.length > 0) {
+    debug(`started cron trigger loop (${activeCronTriggers.length} enabled)`);
+    cronTimer = setInterval(() => {
+      const now = new Date();
+      for (const { profile, trigger } of activeCronTriggers) {
+        if (!cronScheduler.shouldRun(trigger, now)) {
+          continue;
+        }
+        const rawPrompt =
+          trigger.prompt ??
+          (trigger.workflow ? `/workflow run ${trigger.workflow}` : "");
+        if (!rawPrompt) {
+          continue;
+        }
+        const promptText = trigger.draftOnly
+          ? `[Draft only — do not publish externally without approval]\n${rawPrompt}`
+          : rawPrompt;
+        const syntheticMsg: ChannelMessage = {
+          prompt: promptText,
+          attachments: [],
+          meta: {
+            subscription: { server: "cron", channel: profile.id },
+            source: "cron",
+            session: `${profile.id}:${trigger.id}`,
+          },
+        };
+        const key = resolveExternalKey(syntheticMsg, options.session);
+        queue.push(key, () => runTurn(syntheticMsg));
+        dashboard?.onEnqueued(key, queue.length(key));
+      }
+    }, 60_000);
+    cronTimer.unref?.();
+  }
+
+  const webhookRoutes: Array<
+    WebhookRouteConfig & { profileId: string; promptTemplate: string }
+  > = [];
+  for (const profile of profiles) {
+    for (const wh of profile.triggers?.webhooks ?? []) {
+      const secret = process.env[wh.secretEnv]?.trim();
+      if (secret) {
+        webhookRoutes.push({
+          path: wh.path,
+          secret,
+          profileId: profile.id,
+          promptTemplate: wh.promptTemplate,
+        });
+      }
+    }
+  }
+  const webhookServer =
+    webhookRoutes.length > 0
+      ? createWebhookServer({
+          routes: webhookRoutes.map(({ path, secret }) => ({ path, secret })),
+          onEvent: ({ path, body, rawBody }) => {
+            const matched = webhookRoutes.find((r) => r.path === path);
+            if (!matched) {
+              return;
+            }
+            const payloadText =
+              typeof body === "string"
+                ? body
+                : JSON.stringify(body, null, 2) || rawBody;
+            const syntheticMsg: ChannelMessage = {
+              prompt: matched.promptTemplate.replaceAll(
+                "${payload}",
+                payloadText,
+              ),
+              attachments: [],
+              meta: {
+                subscription: {
+                  server: "webhook",
+                  channel: matched.profileId,
+                },
+                source: "webhook",
+                session: `${matched.profileId}:${path}`,
+              },
+            };
+            const key = resolveExternalKey(syntheticMsg, options.session);
+            queue.push(key, () => runTurn(syntheticMsg));
+            dashboard?.onEnqueued(key, queue.length(key));
+          },
+        })
+      : null;
+  if (webhookServer) {
+    const bound = await webhookServer.start();
+    debug(
+      `webhook trigger receiver listening on http://${bound.host}:${bound.port}`,
+    );
+  }
+
   const stopper = new Promise<void>((resolve) => {
     const shutdown = () => resolve();
     process.once("SIGINT", shutdown);
@@ -327,6 +434,12 @@ export async function main(options: RunDaemonOptions): Promise<void> {
   } finally {
     debug("stopping daemon");
     dashboard?.setDraining(true);
+    if (cronTimer) {
+      clearInterval(cronTimer);
+    }
+    if (webhookServer) {
+      await webhookServer.close();
+    }
     handle.unsubscribe();
     await queue.drain();
     await options.registry.shutdown();
