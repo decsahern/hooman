@@ -1,0 +1,52 @@
+appId: com.hooman.cockpit
+productName: Hooman CEO Cockpit
+copyright: Copyright © Hooman Contributors
+directories:
+  output: release
+files:
+  - package.json
+  - main.mjs
+  - preload.mjs
+extraResources:
+  - from: ../dist
+    to: hooman/dist
+    filter:
+      - "**/*"
+  - from: ../package.json
+    to: hooman/package.json
+  - from: ../node_modules
+    to: hooman/node_modules
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Hooman-CEO-Cockpit-Setup-${version}.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Hooman CEO Cockpit
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: Hooman-CEO-Cockpit-${version}-${arch}.${ext}
+dmg:
+  title: Hooman CEO Cockpit ${version}
+  window:
+    width: 540
+    height: 360
+linux:
+  category: Office
+  target:
+    - AppImage
+    - deb
+  artifactName: Hooman-CEO-Cockpit-${version}-${arch}.${ext}

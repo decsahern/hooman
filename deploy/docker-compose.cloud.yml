@@ -1,0 +1,78 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: hooman-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      HOOMAN_DOMAIN: "${HOOMAN_DOMAIN:-ai.example.com}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - hooman-cockpit
+    networks:
+      - hooman-net
+
+  hooman-cockpit:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: hooman-cockpit
+    restart: unless-stopped
+    environment:
+      HOOMAN_CONSOLE_HOST: "0.0.0.0"
+      HOOMAN_CONSOLE_PORT: "4173"
+      HOOMAN_CONSOLE_AUTH_TOKEN: "${HOOMAN_CONSOLE_AUTH_TOKEN:?Set HOOMAN_CONSOLE_AUTH_TOKEN before starting cloud deploy}"
+      HOOMAN_CONSOLE_TRUST_PROXY: "${HOOMAN_CONSOLE_TRUST_PROXY:-0}"
+      HOOMAN_HOME: "/home/hooman/.hooman"
+    volumes:
+      - hooman-data:/home/hooman/.hooman
+      - hooman-workspace:/workspace
+    command: ["cockpit", "--no-open", "--port", "4173"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "sh",
+          "-c",
+          'code=$$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:4173/api/overview); [ "$$code" = "200" ] || [ "$$code" = "401" ]',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      hooman-net:
+        aliases:
+          - cockpit
+
+  hooman-daemon:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: hooman-daemon
+    restart: unless-stopped
+    environment:
+      HOOMAN_HOME: "/home/hooman/.hooman"
+    volumes:
+      - hooman-data:/home/hooman/.hooman
+      - hooman-workspace:/workspace
+    command: ["daemon", "--no-dashboard"]
+    depends_on:
+      - hooman-cockpit
+    networks:
+      - hooman-net
+
+volumes:
+  caddy-data:
+  caddy-config:
+  hooman-data:
+  hooman-workspace:
+
+networks:
+  hooman-net:
+    driver: bridge

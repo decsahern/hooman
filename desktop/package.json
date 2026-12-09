@@ -1,0 +1,20 @@
+{
+  "name": "hooman-cockpit-desktop",
+  "version": "1.62.1",
+  "private": true,
+  "description": "Native Electron desktop shell for Hooman CEO Cockpit",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "build:core": "npm --prefix .. run build",
+    "dev": "electron .",
+    "start": "electron .",
+    "package:win": "npm run build:core && electron-builder --win --config electron-builder.yml",
+    "package:mac": "npm run build:core && electron-builder --mac --config electron-builder.yml",
+    "package:linux": "npm run build:core && electron-builder --linux --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}
