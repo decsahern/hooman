@@ -16,6 +16,12 @@ import {
   isLedgerEnabled,
   resolveDailyBudgetUsd,
 } from "../core/governance/index.js";
+import {
+  JobRunner,
+  JobStore,
+  jobsDbPath,
+  type JobLoopHandle,
+} from "../core/jobs/index.js";
 import { KnowledgeStore } from "../core/knowledge/index.js";
 import {
   autoSyncInstalledPacks,
@@ -505,6 +511,50 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     );
   }
 
+  // Background durable multi-day JobRunner loop (default 30s, configurable via HOOMAN_JOB_TICK_MS)
+  let daemonJobStore: JobStore | null = null;
+  let daemonJobRunner: JobRunner | null = null;
+  let daemonJobLoop: JobLoopHandle | null = null;
+  const rawJobTick = process.env.HOOMAN_JOB_TICK_MS?.trim();
+  const jobsExplicitlyDisabled =
+    rawJobTick === "0" ||
+    rawJobTick?.toLowerCase() === "false" ||
+    rawJobTick?.toLowerCase() === "off";
+  if (!jobsExplicitlyDisabled) {
+    const parsedJobTick = rawJobTick ? Number.parseInt(rawJobTick, 10) : NaN;
+    const jobTickIntervalMs =
+      Number.isFinite(parsedJobTick) && parsedJobTick > 0
+        ? parsedJobTick
+        : 30_000;
+    try {
+      daemonJobStore = new JobStore(jobsDbPath(options.cwd));
+      daemonJobRunner = new JobRunner({
+        store: daemonJobStore,
+        onProgress: ({ job, event }) => {
+          debug(`job[${job.id.slice(0, 8)}] ${event.type}: ${event.message}`);
+        },
+      });
+      daemonJobLoop = daemonJobRunner.startLoop({
+        intervalMs: jobTickIntervalMs,
+        onError: (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          debug(`job runner tick error: ${msg}`);
+        },
+      });
+      debug(`started autonomous job loop (interval=${jobTickIntervalMs}ms)`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      debug(`failed to start autonomous job loop: ${msg}`);
+      try {
+        daemonJobStore?.close();
+      } catch {
+        // ignore
+      }
+      daemonJobStore = null;
+      daemonJobRunner = null;
+    }
+  }
+
   // Native Slack River bot server when signing secret + bot token are configured
   let slackRiverServer: SlackRiverServer | null = null;
   const slackSigningSecret = process.env.HOOMAN_SLACK_SIGNING_SECRET?.trim();
@@ -527,6 +577,8 @@ export async function main(options: RunDaemonOptions): Promise<void> {
       cwd: options.cwd,
       profiles,
       knowledgeDb: knowledgeDbPath("project", options.cwd),
+      ...(daemonJobStore ? { jobStore: daemonJobStore } : {}),
+      ...(daemonJobRunner ? { jobRunner: daemonJobRunner } : {}),
     });
     const bound = await slackRiverServer.start();
     debug(`slack river bot listening on http://${bound.host}:${bound.port}`);
@@ -703,6 +755,16 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     }
     if (slackRiverServer) {
       await slackRiverServer.close();
+    }
+    if (daemonJobLoop) {
+      daemonJobLoop.stop();
+    }
+    if (daemonJobStore) {
+      try {
+        daemonJobStore.close();
+      } catch {
+        // ignore
+      }
     }
     if (webhookServer) {
       await webhookServer.close();

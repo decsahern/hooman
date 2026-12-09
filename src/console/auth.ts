@@ -127,7 +127,10 @@ export function requiredRoleForRequest(
       pathname === "/api/chief-of-staff/deliver" ||
       pathname === "/api/knowledge/flag" ||
       pathname === "/api/sync/run" ||
-      pathname === "/api/automations/compound-queue"
+      pathname === "/api/automations/compound-queue" ||
+      pathname === "/api/jobs" ||
+      pathname === "/api/jobs/tick" ||
+      pathname === "/api/kpi/record"
     ) {
       return "operator";
     }

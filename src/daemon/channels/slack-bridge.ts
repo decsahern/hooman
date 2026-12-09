@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   createServer,
   type IncomingMessage,
@@ -14,6 +15,13 @@ import {
   resolveActorRole,
   type OrgRole,
 } from "../../core/governance/rbac.js";
+import {
+  JobRunner,
+  JobStore,
+  jobsDbPath,
+  type JobStepExecutor,
+  type JobWithDetails,
+} from "../../core/jobs/index.js";
 import type {
   KnowledgeCitation,
   KnowledgeViewerContext,
@@ -474,6 +482,14 @@ export type CreateSlackRiverServerOptions = {
   profiles: readonly DaemonProfile[];
   defaultProfileId?: string;
   knowledgeDb?: string;
+  jobsDb?: string;
+  jobStore?: JobStore;
+  jobRunner?: JobRunner;
+  jobStepExecutors?: {
+    executeAgentStep?: JobStepExecutor;
+    executeShellStep?: JobStepExecutor;
+    evaluateKpiStep?: JobStepExecutor;
+  };
   approvalInbox?: ApprovalInbox;
   fetchImpl?: typeof fetch;
   runTurn?: (input: SlackRiverTurnInput) => Promise<string>;
@@ -718,6 +734,29 @@ function formatKnowledgeFallback(
   }
 }
 
+function formatJobDetailsForSlack(details: JobWithDetails): string {
+  const { job, steps } = details;
+  const completedCount = steps.filter((s) => s.status === "completed").length;
+  const lines = [
+    `*Job:* ${job.title} (\`${job.id}\`)`,
+    `*Status:* \`${job.status}\` · *Budget:* $${job.spentUsd.toFixed(2)} / $${job.maxBudgetUsd.toFixed(2)} · *Steps:* ${completedCount}/${steps.length}`,
+    `*Goal:* ${job.goal}`,
+  ];
+  if (steps.length > 0) {
+    lines.push(
+      "",
+      ...steps.map(
+        (s) =>
+          `${s.seq}. *${s.title}* (\`${s.kind}\`) — \`${s.status}\`${s.approvalId ? ` [approval \`${s.approvalId}\`]` : ""}`,
+      ),
+    );
+  }
+  if (job.lastError) {
+    lines.push("", `*Last error:* ${job.lastError}`);
+  }
+  return lines.join("\n");
+}
+
 /**
  * Creates a local HTTP server implementing a Slack Events API & Interactivity
  * bridge ("River" surface) with request signature verification, caller identity
@@ -729,6 +768,43 @@ export function createSlackRiverServer(
 ): SlackRiverServer {
   const fetchImpl = options.fetchImpl ?? fetch;
   const seenEvents = new Map<string, number>();
+  let ownedJobStore: JobStore | null = null;
+  let resolvedJobRunner: JobRunner | null = options.jobRunner ?? null;
+
+  function resolveJobsDbPath(): string {
+    return options.jobsDb ?? jobsDbPath(options.cwd);
+  }
+
+  function getJobsContext(): { store: JobStore; runner: JobRunner } {
+    const store =
+      options.jobStore ?? (ownedJobStore ??= new JobStore(resolveJobsDbPath()));
+    if (!resolvedJobRunner) {
+      resolvedJobRunner = new JobRunner({
+        store,
+        ...(options.approvalInbox
+          ? { approvalInbox: options.approvalInbox }
+          : {}),
+        ...(options.jobStepExecutors?.executeAgentStep
+          ? { executeAgentStep: options.jobStepExecutors.executeAgentStep }
+          : {}),
+        ...(options.jobStepExecutors?.executeShellStep
+          ? { executeShellStep: options.jobStepExecutors.executeShellStep }
+          : {}),
+        ...(options.jobStepExecutors?.evaluateKpiStep
+          ? { evaluateKpiStep: options.jobStepExecutors.evaluateKpiStep }
+          : {}),
+      });
+    }
+    return { store, runner: resolvedJobRunner };
+  }
+
+  function hasJobsContextAvailable(): boolean {
+    if (options.jobStore || options.jobRunner || ownedJobStore) {
+      return true;
+    }
+    const dbPath = resolveJobsDbPath();
+    return dbPath === ":memory:" || existsSync(dbPath);
+  }
 
   function isDuplicateEvent(eventId: string | undefined): boolean {
     const id = eventId?.trim();
@@ -854,6 +930,202 @@ export function createSlackRiverServer(
       peoplePath: options.peoplePath,
       fetchImpl,
     });
+
+    const jobCmdMatch = /^job(?:\s+(.*))?$/i.exec(prompt);
+    if (jobCmdMatch) {
+      const rest = (jobCmdMatch[1] ?? "").trim();
+      const [subRaw = "list", ...argParts] = rest.split(/\s+/).filter(Boolean);
+      const sub = subRaw.toLowerCase();
+      const argText = argParts.join(" ").trim();
+      const { store, runner } = getJobsContext();
+
+      if (sub === "list") {
+        const jobs = store.listJobs({ limit: 15 });
+        const text =
+          jobs.length === 0
+            ? "No autonomous jobs found. Start one with `@river job start <goal>`."
+            : [
+                `*Autonomous jobs (${jobs.length}):*`,
+                ...jobs.map(
+                  (j) =>
+                    `• \`${j.id}\` · *${j.title}* — \`${j.status}\` ($${j.spentUsd.toFixed(2)}/$${j.maxBudgetUsd.toFixed(2)})`,
+                ),
+              ].join("\n");
+        await postSlackMessage({
+          botToken: options.botToken,
+          fetchImpl,
+          channelId,
+          threadTs,
+          text,
+          blocks: buildGroundedReplyBlocks(text),
+        });
+        sendJson(res, 200, {
+          ok: true,
+          profileId: profile.id,
+          actor: caller.actor,
+          role: caller.role,
+          jobCommand: "list",
+          jobs,
+        });
+        return;
+      }
+
+      if (sub === "status") {
+        if (!argText) {
+          const text = "Usage: `@river job status <id>`";
+          await postSlackMessage({
+            botToken: options.botToken,
+            fetchImpl,
+            channelId,
+            threadTs,
+            text,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            profileId: profile.id,
+            actor: caller.actor,
+            role: caller.role,
+            jobCommand: "status",
+            found: false,
+          });
+          return;
+        }
+        const matched =
+          store.getJob(argText) ??
+          store.listJobs({ limit: 100 }).find((j) => j.id.startsWith(argText));
+        const details = matched ? store.getJobWithDetails(matched.id) : null;
+        const text = details
+          ? formatJobDetailsForSlack(details)
+          : `Job \`${argText}\` not found.`;
+        await postSlackMessage({
+          botToken: options.botToken,
+          fetchImpl,
+          channelId,
+          threadTs,
+          text,
+          blocks: buildGroundedReplyBlocks(text),
+        });
+        sendJson(res, 200, {
+          ok: true,
+          profileId: profile.id,
+          actor: caller.actor,
+          role: caller.role,
+          jobCommand: "status",
+          found: Boolean(details),
+          ...(details ? { job: details.job, steps: details.steps } : {}),
+        });
+        return;
+      }
+
+      if (sub === "start") {
+        if (!hasPermission(caller.role, "run_workflow")) {
+          const deniedText = `Permission denied: "${caller.actor}" (role "${caller.role}") cannot start autonomous jobs.`;
+          await postSlackMessage({
+            botToken: options.botToken,
+            fetchImpl,
+            channelId,
+            threadTs,
+            text: deniedText,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            blocked: true,
+            profileId: profile.id,
+            actor: caller.actor,
+            role: caller.role,
+            jobCommand: "start",
+            reason: deniedText,
+          });
+          return;
+        }
+
+        if (!argText) {
+          const text = "Usage: `@river job start <goal>`";
+          await postSlackMessage({
+            botToken: options.botToken,
+            fetchImpl,
+            channelId,
+            threadTs,
+            text,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            profileId: profile.id,
+            actor: caller.actor,
+            role: caller.role,
+            jobCommand: "start",
+            error: "goal is required",
+          });
+          return;
+        }
+
+        const created = store.createJob({
+          title: argText.slice(0, 80),
+          goal: argText,
+          profileId: profile.id,
+          ownerActor: caller.actor,
+          channelId,
+          ...(threadTs ? { threadTs } : {}),
+        });
+        const advanced = (await runner.runJobOnce(created.job.id)) ?? created;
+        const waitingStep = advanced.steps.find(
+          (s) => s.status === "waiting_approval" && s.approvalId,
+        );
+        const pendingApproval =
+          waitingStep?.approvalId && options.approvalInbox
+            ? options.approvalInbox
+                .list("pending")
+                .find((item) => item.id === waitingStep.approvalId)
+            : undefined;
+        const text = formatJobDetailsForSlack(advanced);
+        const blocks: SlackBlock[] = pendingApproval
+          ? [
+              ...buildGroundedReplyBlocks(text),
+              { type: "divider" },
+              ...buildApprovalBlocks(pendingApproval),
+            ]
+          : buildGroundedReplyBlocks(text);
+        await postSlackMessage({
+          botToken: options.botToken,
+          fetchImpl,
+          channelId,
+          threadTs,
+          text,
+          blocks,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          profileId: profile.id,
+          actor: caller.actor,
+          role: caller.role,
+          jobCommand: "start",
+          job: advanced.job,
+          steps: advanced.steps,
+          ...(waitingStep?.approvalId
+            ? { approvalId: waitingStep.approvalId }
+            : {}),
+        });
+        return;
+      }
+
+      const usage =
+        "Unknown job command. Use `@river job list`, `@river job status <id>`, or `@river job start <goal>`.";
+      await postSlackMessage({
+        botToken: options.botToken,
+        fetchImpl,
+        channelId,
+        threadTs,
+        text: usage,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        profileId: profile.id,
+        actor: caller.actor,
+        role: caller.role,
+        jobCommand: sub,
+      });
+      return;
+    }
 
     let answer: string;
     let citations: KnowledgeCitation[] = [];
@@ -987,7 +1259,22 @@ export function createSlackRiverServer(
         return;
       }
 
-      const confirmationText = `${isApprove ? "Approved" : "Denied"} "${updated.title}" (${caller.actor}).`;
+      let resumedJob: JobWithDetails | null = null;
+      if (hasJobsContextAvailable()) {
+        const { runner } = getJobsContext();
+        resumedJob = await runner.resumeFromApproval({
+          approvalId: updated.id,
+          approved: isApprove,
+          decidedBy: caller.actor,
+          note,
+          runImmediately: true,
+        });
+      }
+
+      const jobSuffix = resumedJob
+        ? ` Job "${resumedJob.job.title}" -> ${resumedJob.job.status}.`
+        : "";
+      const confirmationText = `${isApprove ? "Approved" : "Denied"} "${updated.title}" (${caller.actor}).${jobSuffix}`;
       await postSlackResponseUrl({
         responseUrl: payload.response_url,
         fetchImpl,
@@ -1002,6 +1289,7 @@ export function createSlackRiverServer(
         ok: true,
         decision,
         approval: updated,
+        ...(resumedJob ? { job: resumedJob.job, jobDetails: resumedJob } : {}),
         text: confirmationText,
       });
       return;
@@ -1146,7 +1434,15 @@ export function createSlackRiverServer(
       }),
     close: () =>
       new Promise<void>((resolve) => {
-        server.close(() => resolve());
+        server.close(() => {
+          try {
+            ownedJobStore?.close();
+          } catch {
+            // ignore
+          }
+          ownedJobStore = null;
+          resolve();
+        });
       }),
   };
 }

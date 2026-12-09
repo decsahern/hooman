@@ -148,10 +148,23 @@ export function renderConsoleHtml(): string {
       color: var(--info);
       margin-right: 4px;
     }
-    .pill.confirmed, .pill.allowed, .pill.connected { color: var(--success); border-color: var(--success); }
-    .pill.candidate, .pill.pending { color: var(--warning); border-color: var(--warning); }
-    .pill.error, .pill.restricted { color: var(--error); border-color: var(--error); }
-    .pill.superseded, .pill.denied { color: var(--muted); }
+    .pill.confirmed, .pill.allowed, .pill.connected, .pill.completed { color: var(--success); border-color: var(--success); }
+    .pill.candidate, .pill.pending, .pill.waiting_approval, .pill.waiting_schedule, .pill.queued { color: var(--warning); border-color: var(--warning); }
+    .pill.running { color: var(--primary); border-color: var(--primary); }
+    .pill.error, .pill.restricted, .pill.failed { color: var(--error); border-color: var(--error); }
+    .pill.superseded, .pill.denied, .pill.cancelled, .pill.skipped { color: var(--muted); }
+    .progress-track { width: 100%; height: 6px; border-radius: 9999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
+    .progress-fill { height: 100%; border-radius: 9999px; background: var(--primary); }
+    .progress-fill.warn { background: var(--warning); }
+    .progress-fill.err { background: var(--error); }
+    .kpi-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .kpi-table th, .kpi-table td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--border); }
+    .kpi-table th { color: var(--muted); font-weight: 500; font-size: 11px; border-top: none; }
+    .kpi-table td.num, .kpi-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .delta-up { color: var(--success); font-weight: 500; }
+    .delta-down { color: var(--error); font-weight: 500; }
+    .delta-flat { color: var(--muted); }
+    .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; align-items: end; }
     .list { display: flex; flex-direction: column; gap: 10px; }
     .chat-box { max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
     .msg { padding: 10px 12px; border-radius: 6px; border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap; }
@@ -274,6 +287,7 @@ export function renderConsoleHtml(): string {
       <nav>
         <button class="tab active" data-tab="chat">Home &amp; chat</button>
         <button class="tab" data-tab="approvals" id="tab-approvals">Approvals</button>
+        <button class="tab" data-tab="jobs">Jobs &amp; margin</button>
         <button class="tab" data-tab="chief">Chief of staff</button>
         <button class="tab" data-tab="knowledge">Knowledge &amp; entities</button>
         <button class="tab" data-tab="workflows">Workflows &amp; artifacts</button>
@@ -328,6 +342,7 @@ export function renderConsoleHtml(): string {
       result: null,
       error: null,
     };
+    let latestTurnaroundReport = "";
 
     const PROVIDER_DEFAULTS = {
       anthropic: { label: "Anthropic (Claude)", model: "claude-sonnet-4-6", needsKey: true, supportsBaseUrl: true },
@@ -809,6 +824,198 @@ export function renderConsoleHtml(): string {
               <div class="label">\${a.createdAt}\${a.note ? " · Note: " + esc(a.note) : ""}</div>
             </div>
           \`).join("") || "<div class='card'>No items waiting in your approval inbox. High-risk actions and draft follow-ups will appear here for 1-click sign-off.</div>"}</div>\`;
+      } else if (currentTab === "jobs") {
+        const [{ data: jobsData }, { data: kpiData }] = await Promise.all([
+          api("/api/jobs"),
+          api("/api/kpi/scorecard"),
+        ]);
+        const jobs = jobsData.jobs || [];
+        const scorecard = kpiData.scorecard || {
+          orgName: "Organization",
+          periodDays: 30,
+          levers: [],
+          totals: { trackedCount: 0, improvedCount: 0, regressedCount: 0, unchangedCount: 0 },
+          aiRoi: { aiSpendUsd: 0, hoursSaved: 0, hoursSavedValueUsd: 0, estimatedMarginImpactUsd: 0, roiMultiple: null },
+        };
+        const standardKpis = kpiData.standardKpis || [];
+        const roi = scorecard.aiRoi || {};
+        const roiDisplay = roi.roiMultiple !== null && roi.roiMultiple !== undefined
+          ? Number(roi.roiMultiple).toFixed(2) + "x"
+          : "N/A";
+        const fmtMetricVal = (val, unit) => {
+          if (val === null || val === undefined) return "—";
+          const n = Number(val);
+          if (unit === "usd") return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          if (unit === "pct") return n.toLocaleString("en-US", { maximumFractionDigits: 2 }) + "%";
+          if (unit === "ratio") return n.toFixed(2) + "x";
+          if (unit === "minutes") return n.toLocaleString("en-US", { maximumFractionDigits: 1 }) + " min";
+          if (unit === "hours") return n.toLocaleString("en-US", { maximumFractionDigits: 1 }) + " hrs";
+          return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+        };
+
+        root.innerHTML = \`
+          <div class="grid">
+            <div class="card">
+              <div class="label">AI spend (\${scorecard.periodDays}d)</div>
+              <div class="value">$\${Number(roi.aiSpendUsd || 0).toFixed(2)}</div>
+              <div class="label" style="margin:4px 0 0;">Live from execution ledger</div>
+            </div>
+            <div class="card">
+              <div class="label">Estimated margin impact (\${scorecard.periodDays}d)</div>
+              <div class="value" style="color:var(--success);">$\${Number(roi.estimatedMarginImpactUsd || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              <div class="label" style="margin:4px 0 0;">\${Number(roi.hoursSaved || 0).toFixed(1)} team hrs saved</div>
+            </div>
+            <div class="card">
+              <div class="label">AI ROI multiple</div>
+              <div class="value" style="color:var(--primary);">\${esc(roiDisplay)}</div>
+              <div class="label" style="margin:4px 0 0;">\${scorecard.totals.improvedCount} improved · \${scorecard.totals.regressedCount} regressed / \${scorecard.totals.trackedCount} tracked</div>
+            </div>
+            <div class="card">
+              <div class="label">Board &amp; LP turnaround report</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+                <button class="btn btn-primary" onclick="exportTurnaroundReport()">Export Board / LP report</button>
+                <button class="btn" onclick="tickDueJobs()">Run due steps</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">Multi-day autonomous jobs</div>
+                <div class="label" style="margin:2px 0 0;">Durable outcome plans with hard spend caps, schedule waits, and approval checkpoints</div>
+              </div>
+              <button class="btn" onclick="tickDueJobs()">Run due steps</button>
+            </div>
+            <div class="form-row" style="margin-bottom:12px;">
+              <div class="field" style="margin-bottom:0;">
+                <label for="job-title">Job title</label>
+                <input id="job-title" placeholder="Recover failed Stripe payments" />
+              </div>
+              <div class="field" style="margin-bottom:0;grid-column:span 2;">
+                <label for="job-goal">Outcome goal</label>
+                <input id="job-goal" placeholder="Audit failed invoices, draft dunning outreach, and verify recovery rate..." />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="job-budget">Max budget (USD)</label>
+                <input id="job-budget" type="number" min="0" step="0.5" value="5" />
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-primary" onclick="createNewJob(true)">Create &amp; start</button>
+                <button class="btn" onclick="createNewJob(false)">Queue</button>
+              </div>
+            </div>
+            <div class="list">\${jobs.map(j => {
+              const spent = Number(j.spentUsd || 0);
+              const max = Number(j.maxBudgetUsd || 0);
+              const pct = max > 0 ? Math.min(100, Math.round((spent / max) * 100)) : 0;
+              const barClass = pct >= 100 ? "err" : pct >= 75 ? "warn" : "";
+              const steps = Array.isArray(j.steps) ? j.steps : [];
+              const completedCount = steps.filter(s => s.status === "completed").length;
+              return \`
+              <div class="card" style="background:var(--bg);padding:12px;">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+                  <div>
+                    <span class="pill \${esc(j.status)}">\${esc(j.status.replace(/_/g, " "))}</span>
+                    <strong>\${esc(j.title)}</strong>
+                    <span style="color:var(--muted);font-size:11.5px;margin-left:6px;">\${completedCount}/\${steps.length} steps</span>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--muted);">
+                    Budget: <strong style="color:var(--fg);">$\${spent.toFixed(2)}</strong> / $\${max.toFixed(2)}
+                  </div>
+                </div>
+                <p style="font-size:12px;color:var(--muted);margin:6px 0 8px;">\${esc(j.goal)}</p>
+                <div class="progress-track" style="margin-bottom:8px;">
+                  <div class="progress-fill \${barClass}" style="width:\${pct}%;"></div>
+                </div>
+                \${steps.length > 0 ? \`
+                <div style="display:flex;flex-wrap:wrap;gap:4px;">
+                  \${steps.map(s => "<span class='pill " + esc(s.status) + "'>" + s.seq + ". " + esc(s.title) + " (" + esc(s.status.replace(/_/g, " ")) + ")</span>").join("")}
+                </div>\` : ""}
+                \${j.lastError ? "<div class='label' style='color:var(--error);margin:6px 0 0;'>" + esc(j.lastError) + "</div>" : ""}
+                <div class="label" style="margin:6px 0 0;">ID: \${esc(j.id)} · Updated: \${esc(j.updatedAt)}\${j.nextRunAt ? " · Next run: " + esc(j.nextRunAt) : ""}</div>
+              </div>\`;
+            }).join("") || "<div style='color:var(--muted);font-size:12px;'>No autonomous jobs yet. Create a goal above to scaffold a guarded multi-day job.</div>"}</div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">5-Lever margin &amp; value-creation scorecard</div>
+                <div class="label" style="margin:2px 0 0;">Baseline vs. current performance across revenue, acquisition, support, engineering, and AI ROI</div>
+              </div>
+              <button class="btn btn-primary" onclick="exportTurnaroundReport()">Export Board / LP report</button>
+            </div>
+            <div class="form-row" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+              <div class="field" style="margin-bottom:0;grid-column:span 2;">
+                <label for="kpi-metric-key">Metric</label>
+                <select id="kpi-metric-key">
+                  \${standardKpis.map(k => "<option value='" + esc(k.metricKey) + "'>" + esc(k.label) + " (" + esc(k.metricKey) + ")</option>").join("")}
+                </select>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="kpi-value">Value</label>
+                <input id="kpi-value" type="number" step="any" placeholder="0.00" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="kpi-notes">Notes (optional)</label>
+                <input id="kpi-notes" placeholder="Day 30 snapshot" />
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;height:32px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;">
+                  <input id="kpi-baseline" type="checkbox" style="width:auto;height:auto;" /> Baseline
+                </label>
+                <button class="btn btn-primary" onclick="recordKpiPoint()">Record KPI</button>
+              </div>
+            </div>
+            <div class="list">\${(scorecard.levers || []).map(lever => \`
+              <div style="border:1px solid var(--border);border-radius:6px;padding:10px 12px;background:var(--bg);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <strong style="font-size:12.5px;">\${esc(lever.label)}</strong>
+                  <div style="font-size:11px;color:var(--muted);">
+                    <span class="delta-up">▲ \${lever.improvedCount}</span> ·
+                    <span class="delta-down">▼ \${lever.regressedCount}</span> ·
+                    <span>\${lever.trackedCount} tracked</span>
+                  </div>
+                </div>
+                \${lever.metrics.length === 0
+                  ? "<div style='font-size:12px;color:var(--muted);'>No metrics recorded in this lever yet.</div>"
+                  : \`<table class="kpi-table">
+                      <thead>
+                        <tr>
+                          <th>Metric</th>
+                          <th class="num">Baseline</th>
+                          <th class="num">Current</th>
+                          <th class="num">Delta</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        \${lever.metrics.map(m => {
+                          const deltaText = m.delta === null
+                            ? "—"
+                            : (m.delta > 0 ? "+" : "") + fmtMetricVal(m.delta, m.unit) + (m.pctChange !== null ? " (" + (m.pctChange > 0 ? "+" : "") + Number(m.pctChange).toFixed(1) + "%)" : "");
+                          const cls = m.improved ? "delta-up" : m.regressed ? "delta-down" : "delta-flat";
+                          const statusTxt = m.improved ? "▲ Improved" : m.regressed ? "▼ Regressed" : m.delta === 0 ? "— Unchanged" : "Baseline pending";
+                          return "<tr><td><strong>" + esc(m.label) + "</strong> <span style='color:var(--muted);font-size:11px;'>" + esc(m.metricKey) + "</span></td>"
+                            + "<td class='num'>" + esc(fmtMetricVal(m.baselineValue, m.unit)) + "</td>"
+                            + "<td class='num'>" + esc(fmtMetricVal(m.currentValue, m.unit)) + "</td>"
+                            + "<td class='num " + cls + "'>" + esc(deltaText) + "</td>"
+                            + "<td class='" + cls + "'>" + esc(statusTxt) + "</td></tr>";
+                        }).join("")}
+                      </tbody>
+                    </table>\`}
+              </div>
+            \`).join("")}</div>
+          </div>
+          \${latestTurnaroundReport ? \`
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div class="label" style="margin:0;">Latest exported Board / LP turnaround report (Markdown)</div>
+              <button class="btn" onclick="copyTurnaroundReport()">Copy markdown</button>
+            </div>
+            <pre>\${esc(latestTurnaroundReport)}</pre>
+          </div>\` : ""}\`;
       } else if (currentTab === "chief") {
         const digestMd = digestState.markdown || latestBrief || "";
         root.innerHTML = \`
@@ -1074,12 +1281,122 @@ export function renderConsoleHtml(): string {
     }
 
     async function decideApproval(id, decision) {
-      await api("/api/approvals/decide", {
+      const { ok, data } = await api("/api/approvals/decide", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id, decision }),
       });
+      if (ok && data.job) {
+        showNotice(
+          "Approval recorded; job '" + data.job.title + "' is now " + data.job.status.replace(/_/g, " ") + ".",
+          data.job.status === "cancelled" || data.job.status === "failed" ? "error" : "success",
+        );
+      }
       render();
+    }
+
+    async function createNewJob(runNow) {
+      const title = document.getElementById("job-title")?.value?.trim() || "";
+      const goal = document.getElementById("job-goal")?.value?.trim() || "";
+      const maxBudgetRaw = document.getElementById("job-budget")?.value?.trim() || "";
+      const maxBudgetUsd = maxBudgetRaw !== "" ? Number(maxBudgetRaw) : undefined;
+      if (!goal) {
+        showNotice("Enter an outcome goal to create a job.", "error");
+        return;
+      }
+      const { ok, data } = await api("/api/jobs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: title || goal.slice(0, 80),
+          goal,
+          maxBudgetUsd: Number.isFinite(maxBudgetUsd) ? maxBudgetUsd : undefined,
+          runNow: Boolean(runNow),
+        }),
+      });
+      if (!ok) {
+        showNotice(data.error || "Could not create job.", "error");
+        return;
+      }
+      showNotice(
+        "Job '" + (data.job?.title || title) + "' created (" + (data.job?.status || "queued").replace(/_/g, " ") + ").",
+        "success",
+      );
+      render();
+    }
+
+    async function tickDueJobs() {
+      const { ok, data } = await api("/api/jobs/tick", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (!ok) {
+        showNotice(data.error || "Could not run due job steps.", "error");
+        return;
+      }
+      showNotice("Processed " + Number(data.processed || 0) + " due job(s).", "success");
+      render();
+    }
+
+    async function recordKpiPoint() {
+      const metricKey = document.getElementById("kpi-metric-key")?.value?.trim() || "";
+      const rawVal = document.getElementById("kpi-value")?.value?.trim() || "";
+      const notes = document.getElementById("kpi-notes")?.value?.trim() || "";
+      const isBaseline = Boolean(document.getElementById("kpi-baseline")?.checked);
+      const value = Number(rawVal);
+      if (!metricKey || rawVal === "" || !Number.isFinite(value)) {
+        showNotice("Select a metric and enter a numeric value.", "error");
+        return;
+      }
+      const { ok, data } = await api("/api/kpi/record", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          metricKey,
+          value,
+          isBaseline,
+          notes: notes || undefined,
+        }),
+      });
+      if (!ok) {
+        showNotice(data.error || "Could not record KPI.", "error");
+        return;
+      }
+      showNotice("Recorded " + (isBaseline ? "baseline " : "") + metricKey + " = " + value + ".", "success");
+      render();
+    }
+
+    async function exportTurnaroundReport() {
+      const { ok, data } = await api("/api/kpi/report");
+      if (!ok || !data.markdown) {
+        showNotice(data.error || "Could not generate turnaround report.", "error");
+        return;
+      }
+      latestTurnaroundReport = data.markdown;
+      try {
+        const blob = new Blob([data.markdown], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "turnaround-report.md";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch {}
+      showNotice("Exported Board / LP turnaround report (turnaround-report.md).", "success");
+      render();
+    }
+
+    async function copyTurnaroundReport() {
+      if (!latestTurnaroundReport) return;
+      try {
+        await navigator.clipboard.writeText(latestTurnaroundReport);
+        showNotice("Copied Board / LP report markdown to clipboard.", "success");
+      } catch {
+        showNotice("Clipboard unavailable; copy from the preview below.", "info");
+      }
     }
 
     async function runWf(name) {

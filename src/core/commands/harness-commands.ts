@@ -82,6 +82,22 @@ export const HARNESS_SLASH_COMMANDS: readonly HarnessCommandSpec[] = [
     kind: "control",
   },
   {
+    name: "job",
+    description:
+      "Manage durable multi-day autonomous jobs (list, create, status, tick).",
+    input: { hint: "list | create <goal> | status <id> | tick" },
+    kind: "control",
+  },
+  {
+    name: "kpi",
+    description:
+      "Record KPIs, view the 5-lever turnaround scorecard, or export the Board/LP report.",
+    input: {
+      hint: "scorecard | record <metric> <value> [--baseline] | report",
+    },
+    kind: "control",
+  },
+  {
     name: "compound",
     description:
       "Distill session learnings into AGENTS.md, skills, hooks, or policy.",
@@ -441,6 +457,141 @@ function handleHooksCommand(args: string, cwd: string): string {
   return lines.join("\n");
 }
 
+async function handleJobCommand(args: string, cwd: string): Promise<string> {
+  const [sub = "list", ...rest] = args.trim().split(/\s+/).filter(Boolean);
+  const action = sub.toLowerCase();
+  const { JobRunner, JobStore, jobsDbPath } = await import("../jobs/index.js");
+  const store = new JobStore(jobsDbPath(cwd));
+  try {
+    if (action === "list") {
+      const jobs = store.listJobs({ limit: 25 });
+      if (jobs.length === 0) {
+        return "No autonomous jobs found. Create one with `/job create <goal>`.";
+      }
+      return jobs
+        .map(
+          (j) =>
+            `- \`${j.id.slice(0, 8)}\` **${j.title}** — \`${j.status}\` ($${j.spentUsd.toFixed(2)}/$${j.maxBudgetUsd.toFixed(2)})`,
+        )
+        .join("\n");
+    }
+    if (action === "create" || action === "start") {
+      const goal = rest.join(" ").trim();
+      if (!goal) {
+        return "Usage: `/job create <goal>`";
+      }
+      const created = store.createJob({
+        title: goal.slice(0, 80),
+        goal,
+      });
+      return [
+        `Created job **${created.job.title}** (\`${created.job.id}\`, status: \`${created.job.status}\`, budget: $${created.job.maxBudgetUsd.toFixed(2)}).`,
+        ...created.steps.map(
+          (s) => `- ${s.seq}. ${s.title} (\`${s.kind}\`, \`${s.status}\`)`,
+        ),
+      ].join("\n");
+    }
+    if (action === "status") {
+      const query = rest.join(" ").trim();
+      if (!query) {
+        return "Usage: `/job status <id>`";
+      }
+      const match =
+        store.getJob(query) ??
+        store.listJobs({ limit: 100 }).find((j) => j.id.startsWith(query));
+      const details = match ? store.getJobWithDetails(match.id) : null;
+      if (!details) {
+        return `Job "${query}" not found.`;
+      }
+      return [
+        `Job **${details.job.title}** (\`${details.job.id}\`) — \`${details.job.status}\` ($${details.job.spentUsd.toFixed(2)}/$${details.job.maxBudgetUsd.toFixed(2)})`,
+        `Goal: ${details.job.goal}`,
+        ...details.steps.map(
+          (s) => `- ${s.seq}. ${s.title} (\`${s.kind}\`): **${s.status}**`,
+        ),
+      ].join("\n");
+    }
+    if (action === "tick") {
+      const runner = new JobRunner({ store });
+      const tick = await runner.tick();
+      if (tick.processed === 0) {
+        return "No due jobs to advance right now.";
+      }
+      return [
+        `Processed ${tick.processed} due job(s):`,
+        ...tick.results.map(
+          (r) =>
+            `- \`${r.jobId.slice(0, 8)}\` -> \`${r.status}\`${r.error ? ` (${r.error})` : ""}`,
+        ),
+      ].join("\n");
+    }
+    return "Unknown `/job` subcommand. Use `list`, `create <goal>`, `status <id>`, or `tick`.";
+  } finally {
+    store.close();
+  }
+}
+
+async function handleKpiCommand(args: string, cwd: string): Promise<string> {
+  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const action = (tokens[0] ?? "scorecard").toLowerCase();
+  const rest = tokens.slice(1);
+  const { generateTurnaroundReport, kpiDbPath, KpiStore } =
+    await import("../kpi/index.js");
+  const { ledgerDbPath } = await import("../utils/paths.js");
+  const store = new KpiStore(kpiDbPath(cwd));
+  try {
+    if (action === "record") {
+      const isBaseline = rest.includes("--baseline");
+      const positional = rest.filter((t) => t !== "--baseline");
+      const metricKey = positional[0]?.trim() ?? "";
+      const rawValue = positional[1]?.trim() ?? "";
+      const value = Number(rawValue);
+      if (!metricKey || !rawValue || !Number.isFinite(value)) {
+        return "Usage: `/kpi record <metricKey> <value> [--baseline]`";
+      }
+      const notes = positional.slice(2).join(" ").trim() || undefined;
+      const point = store.recordMetric({
+        metricKey,
+        value,
+        isBaseline,
+        ...(notes ? { notes } : {}),
+      });
+      return `Recorded ${point.isBaseline ? "baseline " : ""}**${point.label}** (\`${point.metricKey}\`) = \`${point.value}\` (${point.unit}).`;
+    }
+    if (action === "report") {
+      const report = generateTurnaroundReport({
+        kpiStore: store,
+        orgName: "Organization",
+        ledgerDb: ledgerDbPath(),
+      });
+      return report.markdown;
+    }
+    if (action === "scorecard") {
+      const scorecard = store.computeScorecard({
+        orgName: "Organization",
+        ledgerDb: ledgerDbPath(),
+      });
+      const roi =
+        scorecard.aiRoi.roiMultiple !== null
+          ? `${scorecard.aiRoi.roiMultiple.toFixed(2)}x`
+          : "N/A";
+      const lines = [
+        `**Turnaround Scorecard (${scorecard.periodDays}d)** — AI Spend: $${scorecard.aiRoi.aiSpendUsd.toFixed(2)} | Margin Impact: $${scorecard.aiRoi.estimatedMarginImpactUsd.toFixed(2)} | ROI: **${roi}**`,
+        `Tracked: ${scorecard.totals.trackedCount} (▲ ${scorecard.totals.improvedCount} improved, ▼ ${scorecard.totals.regressedCount} regressed)`,
+        "",
+        ...scorecard.levers.map(
+          (l) =>
+            `- **${l.label}**: ${l.trackedCount} tracked (▲ ${l.improvedCount}, ▼ ${l.regressedCount})`,
+        ),
+      ];
+      return lines.join("\n");
+    }
+    return "Unknown `/kpi` subcommand. Use `scorecard`, `record <metricKey> <value> [--baseline]`, or `report`.";
+  } finally {
+    store.close();
+  }
+}
+
 export async function runHarnessControlCommand(
   name: string,
   args: string,
@@ -462,6 +613,10 @@ export async function runHarnessControlCommand(
       return handleWorkflowCommand(args, options.cwd);
     case "hooks":
       return handleHooksCommand(args, options.cwd);
+    case "job":
+      return handleJobCommand(args, options.cwd);
+    case "kpi":
+      return handleKpiCommand(args, options.cwd);
     case "morning-brief": {
       const { generateMorningBrief } =
         await import("../chief-of-staff/index.js");

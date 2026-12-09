@@ -1718,6 +1718,334 @@ program
     }
   });
 
+const jobCmd = program
+  .command("job")
+  .description("Manage durable multi-day autonomous outcome jobs.");
+
+jobCmd
+  .command("list")
+  .description("List autonomous jobs in the current workspace.")
+  .option("--status <status>", "Filter by job status.")
+  .option("--json", "Output raw JSON.", false)
+  .action(async (options: { status?: string; json: boolean }) => {
+    const { JOB_STATUSES, JobStore, jobsDbPath } =
+      await import("./core/jobs/index.js");
+    const store = new JobStore(jobsDbPath(process.cwd()));
+    try {
+      const status =
+        options.status &&
+        (JOB_STATUSES as readonly string[]).includes(options.status)
+          ? (options.status as (typeof JOB_STATUSES)[number])
+          : undefined;
+      const jobs = store.listJobs({
+        ...(status ? { status } : {}),
+        limit: 100,
+      });
+      if (options.json) {
+        console.log(JSON.stringify({ jobs }, null, 2));
+      } else if (jobs.length === 0) {
+        console.log("No autonomous jobs found.");
+      } else {
+        for (const j of jobs) {
+          console.log(
+            `${j.id}\t${j.status}\t$${j.spentUsd.toFixed(2)}/$${j.maxBudgetUsd.toFixed(2)}\t${j.title}`,
+          );
+        }
+      }
+      finalizeExit(0);
+    } finally {
+      store.close();
+    }
+  });
+
+jobCmd
+  .command("create")
+  .description("Create a durable multi-day autonomous job.")
+  .argument("<goal>", "Outcome goal for the job.")
+  .option("--title <title>", "Short title for the job.")
+  .option("--budget <usd>", "Hard max budget cap in USD.", "5")
+  .option("--metric <key>", "Optional KPI metric key to track.")
+  .option("--run", "Advance the job immediately after creation.", false)
+  .option("--json", "Output raw JSON.", false)
+  .action(
+    async (
+      goal: string,
+      options: {
+        title?: string;
+        budget: string;
+        metric?: string;
+        run: boolean;
+        json: boolean;
+      },
+    ) => {
+      const { JobRunner, JobStore, jobsDbPath } =
+        await import("./core/jobs/index.js");
+      const maxBudgetUsd = Number(options.budget);
+      if (!Number.isFinite(maxBudgetUsd) || maxBudgetUsd < 0) {
+        console.error("Invalid --budget: expected a non-negative number.");
+        finalizeExit(1);
+        return;
+      }
+      const store = new JobStore(jobsDbPath(process.cwd()));
+      try {
+        let details = store.createJob({
+          title: options.title?.trim() || goal.trim().slice(0, 80),
+          goal: goal.trim(),
+          maxBudgetUsd,
+          ...(options.metric?.trim()
+            ? { kpiTarget: { metricKey: options.metric.trim() } }
+            : {}),
+        });
+        if (options.run) {
+          const runner = new JobRunner({ store });
+          details = (await runner.runJobOnce(details.job.id)) ?? details;
+        }
+        if (options.json) {
+          console.log(JSON.stringify(details, null, 2));
+        } else {
+          console.log(
+            `Created job ${details.job.id} (${details.job.status}) — ${details.job.title} [budget $${details.job.maxBudgetUsd.toFixed(2)}]`,
+          );
+          for (const step of details.steps) {
+            console.log(
+              `  ${step.seq}. [${step.status}] ${step.title} (${step.kind})`,
+            );
+          }
+        }
+        finalizeExit(0);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
+jobCmd
+  .command("tick")
+  .description("Advance all due autonomous jobs right now.")
+  .option("--now <iso>", "Override current ISO timestamp for schedule checks.")
+  .option("--json", "Output raw JSON.", false)
+  .action(async (options: { now?: string; json: boolean }) => {
+    const { JobRunner, JobStore, jobsDbPath } =
+      await import("./core/jobs/index.js");
+    const store = new JobStore(jobsDbPath(process.cwd()));
+    try {
+      const runner = new JobRunner({ store });
+      const tick = await runner.tick(options.now?.trim() || undefined);
+      if (options.json) {
+        console.log(JSON.stringify(tick, null, 2));
+      } else if (tick.processed === 0) {
+        console.log("No due jobs to process.");
+      } else {
+        for (const r of tick.results) {
+          console.log(
+            `${r.jobId}\t${r.status}${r.error ? `\t${r.error}` : ""}`,
+          );
+        }
+      }
+      finalizeExit(0);
+    } finally {
+      store.close();
+    }
+  });
+
+const kpiCmd = program
+  .command("kpi")
+  .description(
+    "Track 5-lever SaaS/SME value-creation KPIs and export Board/LP turnaround reports.",
+  );
+
+kpiCmd
+  .command("record")
+  .description("Record a baseline or current KPI data point.")
+  .argument("<metricKey>", "Standard or custom metric key (e.g. mrr_usd).")
+  .argument("<value>", "Numeric value.")
+  .option("--baseline", "Mark this data point as the Day 1 baseline.", false)
+  .option("--lever <lever>", "KPI lever (required for custom metrics).")
+  .option("--label <label>", "Human-readable label (optional).")
+  .option("--unit <unit>", "Unit (usd, pct, count, ratio, hours, minutes).")
+  .option(
+    "--direction <dir>",
+    "Direction: higher_is_better or lower_is_better.",
+  )
+  .option("--notes <notes>", "Optional note for this snapshot.")
+  .option("--json", "Output raw JSON.", false)
+  .action(
+    async (
+      metricKey: string,
+      rawValue: string,
+      options: {
+        baseline: boolean;
+        lever?: string;
+        label?: string;
+        unit?: string;
+        direction?: string;
+        notes?: string;
+        json: boolean;
+      },
+    ) => {
+      const value = Number(rawValue);
+      if (!Number.isFinite(value)) {
+        console.error(`Invalid numeric value "${rawValue}".`);
+        finalizeExit(1);
+        return;
+      }
+      const { kpiDbPath, KpiStore } = await import("./core/kpi/index.js");
+      const store = new KpiStore(kpiDbPath(process.cwd()));
+      try {
+        const point = store.recordMetric({
+          metricKey: metricKey.trim(),
+          value,
+          isBaseline: Boolean(options.baseline),
+          ...(options.lever
+            ? {
+                lever: options.lever as Parameters<
+                  typeof store.recordMetric
+                >[0]["lever"],
+              }
+            : {}),
+          ...(options.label ? { label: options.label } : {}),
+          ...(options.unit ? { unit: options.unit } : {}),
+          ...(options.direction
+            ? {
+                direction: options.direction as Parameters<
+                  typeof store.recordMetric
+                >[0]["direction"],
+              }
+            : {}),
+          ...(options.notes ? { notes: options.notes } : {}),
+        });
+        if (options.json) {
+          console.log(JSON.stringify(point, null, 2));
+        } else {
+          console.log(
+            `Recorded ${point.isBaseline ? "baseline " : ""}${point.metricKey} (${point.label}) = ${point.value} ${point.unit}`,
+          );
+        }
+        finalizeExit(0);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
+kpiCmd
+  .command("scorecard")
+  .description("Display the live 5-lever turnaround scorecard.")
+  .option("--org <name>", "Organization name.", "Organization")
+  .option("--days <days>", "Lookback period in days.", "30")
+  .option("--hourly-rate <usd>", "Blended team hourly rate in USD.", "75")
+  .option("--json", "Output raw JSON.", false)
+  .action(
+    async (options: {
+      org: string;
+      days: string;
+      hourlyRate: string;
+      json: boolean;
+    }) => {
+      const { kpiDbPath, KpiStore } = await import("./core/kpi/index.js");
+      const { ledgerDbPath } = await import("./core/utils/paths.js");
+      const periodDays = Number.parseInt(options.days, 10) || 30;
+      const hourlyRateUsd = Number(options.hourlyRate) || 75;
+      const store = new KpiStore(kpiDbPath(process.cwd()));
+      try {
+        const scorecard = store.computeScorecard({
+          orgName: options.org,
+          ledgerDb: ledgerDbPath(),
+          periodDays,
+          hourlyRateUsd,
+        });
+        if (options.json) {
+          console.log(JSON.stringify(scorecard, null, 2));
+        } else {
+          const roi =
+            scorecard.aiRoi.roiMultiple !== null
+              ? `${scorecard.aiRoi.roiMultiple.toFixed(2)}x`
+              : "N/A";
+          console.log(
+            `${scorecard.orgName} — Turnaround Scorecard (${scorecard.periodDays}d)`,
+          );
+          console.log(
+            `AI Spend: $${scorecard.aiRoi.aiSpendUsd.toFixed(2)} | Margin Impact: $${scorecard.aiRoi.estimatedMarginImpactUsd.toFixed(2)} | ROI: ${roi}`,
+          );
+          for (const lever of scorecard.levers) {
+            console.log(
+              `  ${lever.label}: ${lever.trackedCount} tracked (▲ ${lever.improvedCount}, ▼ ${lever.regressedCount})`,
+            );
+          }
+        }
+        finalizeExit(0);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
+kpiCmd
+  .command("report")
+  .description(
+    "Generate the Board / LP Value-Creation & Margin Turnaround Report.",
+  )
+  .option("--org <name>", "Organization name.", "Organization")
+  .option("--days <days>", "Lookback period in days.", "30")
+  .option("--hourly-rate <usd>", "Blended team hourly rate in USD.", "75")
+  .option("--json", "Output JSON { scorecard, markdown }.", false)
+  .action(
+    async (options: {
+      org: string;
+      days: string;
+      hourlyRate: string;
+      json: boolean;
+    }) => {
+      const { generateTurnaroundReport, kpiDbPath, KpiStore } =
+        await import("./core/kpi/index.js");
+      const { JobStore, jobsDbPath } = await import("./core/jobs/index.js");
+      const { ledgerDbPath } = await import("./core/utils/paths.js");
+      const { existsSync } = await import("node:fs");
+      const cwd = process.cwd();
+      const periodDays = Number.parseInt(options.days, 10) || 30;
+      const hourlyRateUsd = Number(options.hourlyRate) || 75;
+      let activeJobsSummary;
+      const jPath = jobsDbPath(cwd);
+      if (existsSync(jPath)) {
+        const jStore = new JobStore(jPath);
+        try {
+          const jobs = jStore.listJobs({ limit: 50 });
+          if (jobs.length > 0) {
+            activeJobsSummary = jobs.map((j) => ({
+              id: j.id,
+              name: j.title,
+              schedule: j.nextRunAt ?? "on-demand",
+              status: j.status,
+              lastRunAt: j.updatedAt,
+              summary: `${j.goal} ($${j.spentUsd.toFixed(2)}/$${j.maxBudgetUsd.toFixed(2)})`,
+            }));
+          }
+        } finally {
+          jStore.close();
+        }
+      }
+      const store = new KpiStore(kpiDbPath(cwd));
+      try {
+        const report = generateTurnaroundReport({
+          kpiStore: store,
+          orgName: options.org,
+          ledgerDb: ledgerDbPath(),
+          periodDays,
+          hourlyRateUsd,
+          ...(activeJobsSummary ? { activeJobsSummary } : {}),
+        });
+        if (options.json) {
+          console.log(JSON.stringify(report, null, 2));
+        } else {
+          console.log(report.markdown);
+        }
+        finalizeExit(0);
+      } finally {
+        store.close();
+      }
+    },
+  );
+
 // Default Strands SDK logger for every command (warn+ on stderr); the
 // commands above additionally re-route or silence global `console` output
 // per surface — utility commands (sessions/config --debug/mcp) keep stdout intact.

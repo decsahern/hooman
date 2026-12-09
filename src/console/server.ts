@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   createServer,
   type IncomingMessage,
@@ -19,9 +20,25 @@ import {
 } from "../core/governance/index.js";
 import { getGitHooksStatus, loadEffectiveHooks } from "../core/hooks/index.js";
 import {
+  JOB_STATUSES,
+  JobRunner,
+  JobStore,
+  jobsDbPath,
+  type JobStatus,
+  type JobStepExecutor,
+} from "../core/jobs/index.js";
+import {
   KnowledgeStore,
   type KnowledgeViewerContext,
 } from "../core/knowledge/index.js";
+import {
+  generateTurnaroundReport,
+  kpiDbPath,
+  KpiStore,
+  STANDARD_SAAS_KPIS,
+  type ActiveJobSummaryItem,
+  type KpiPointInput,
+} from "../core/kpi/index.js";
 import { checkPackFreshness, listInstalledPacks } from "../core/packs/index.js";
 import { loadEffectivePolicy } from "../core/policy/index.js";
 import {
@@ -164,10 +181,18 @@ export type ConsoleServerOptions = {
   port?: number;
   knowledgeDb?: string;
   ledgerDb?: string;
+  jobsDb?: string;
+  kpiDb?: string;
   artifactsDir?: string;
   mcpConfigPath?: string;
   configPath?: string;
   approvalInbox?: ApprovalInbox;
+  /** Optional custom step executors for the Cockpit JobRunner. */
+  jobStepExecutors?: {
+    executeAgentStep?: JobStepExecutor;
+    executeShellStep?: JobStepExecutor;
+    evaluateKpiStep?: JobStepExecutor;
+  };
   /** Optional shared bearer/login token enabling enterprise auth gate. */
   authToken?: string;
   /** Trust reverse-proxy SSO headers (`X-Forwarded-Email`, `X-Forwarded-User`, `Cf-Access-Authenticated-User-Email`). */
@@ -196,6 +221,8 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
   const cwd = options.cwd ?? process.cwd();
   const kPath = options.knowledgeDb ?? knowledgeDbPath("project", cwd);
   const lPath = options.ledgerDb ?? ledgerDbPath();
+  const jPath = options.jobsDb ?? jobsDbPath(cwd);
+  const kpiPath = options.kpiDb ?? kpiDbPath(cwd);
   const aDir = options.artifactsDir ?? localArtifactsPath(cwd);
   const mcpPath = options.mcpConfigPath ?? mcpJsonPath();
   const vaultPath = options.oauthVaultPath ?? oauthTokensPath();
@@ -207,6 +234,54 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
     trustProxyHeaders: options.trustProxyHeaders,
     sessionSecret: options.sessionSecret,
   });
+
+  let jobStoreInstance: JobStore | null = null;
+  let jobRunnerInstance: JobRunner | null = null;
+  let kpiStoreInstance: KpiStore | null = null;
+
+  function getJobsContext(): { store: JobStore; runner: JobRunner } {
+    if (!jobStoreInstance) {
+      jobStoreInstance = new JobStore(jPath);
+      jobRunnerInstance = new JobRunner({
+        store: jobStoreInstance,
+        approvalInbox: inbox,
+        ...(options.jobStepExecutors?.executeAgentStep
+          ? { executeAgentStep: options.jobStepExecutors.executeAgentStep }
+          : {}),
+        ...(options.jobStepExecutors?.executeShellStep
+          ? { executeShellStep: options.jobStepExecutors.executeShellStep }
+          : {}),
+        ...(options.jobStepExecutors?.evaluateKpiStep
+          ? { evaluateKpiStep: options.jobStepExecutors.evaluateKpiStep }
+          : {}),
+      });
+    }
+    return { store: jobStoreInstance, runner: jobRunnerInstance! };
+  }
+
+  function hasJobsDbAvailable(): boolean {
+    return (
+      jobStoreInstance !== null || jPath === ":memory:" || existsSync(jPath)
+    );
+  }
+
+  function getKpiStore(): KpiStore {
+    if (!kpiStoreInstance) {
+      kpiStoreInstance = new KpiStore(kpiPath);
+    }
+    return kpiStoreInstance;
+  }
+
+  function resolveOrgName(override?: string | null): string {
+    if (override?.trim()) {
+      return override.trim();
+    }
+    const status = getCockpitSetupStatus({
+      cwd,
+      configPath: options.configPath,
+    });
+    return status.orgName?.trim() || "Organization";
+  }
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -455,7 +530,326 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       const decision = body.decision === "allow" ? "allow" : "deny";
       const note = typeof body.note === "string" ? body.note : undefined;
       const updated = inbox.decide(id, decision, note);
-      sendJson(res, updated ? 200 : 404, { approval: updated });
+      let resumedJob = null;
+      if (updated && hasJobsDbAvailable()) {
+        const { runner } = getJobsContext();
+        resumedJob = await runner.resumeFromApproval({
+          approvalId: updated.id,
+          approved: decision === "allow",
+          decidedBy: principal?.email ?? principal?.id ?? "cockpit-approver",
+          ...(note ? { note } : {}),
+          runImmediately: body.runImmediately !== false,
+        });
+      }
+      sendJson(res, updated ? 200 : 404, {
+        approval: updated,
+        ...(resumedJob ? { job: resumedJob.job, jobDetails: resumedJob } : {}),
+      });
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/jobs") {
+      const rawStatus = url.searchParams.get("status")?.trim();
+      const status =
+        rawStatus && (JOB_STATUSES as readonly string[]).includes(rawStatus)
+          ? (rawStatus as JobStatus)
+          : undefined;
+      const rawLimit = url.searchParams.get("limit");
+      const parsedLimit = rawLimit ? Number.parseInt(rawLimit, 10) : undefined;
+      const limit =
+        parsedLimit !== undefined &&
+        Number.isFinite(parsedLimit) &&
+        parsedLimit > 0
+          ? Math.min(500, parsedLimit)
+          : 100;
+      const { store } = getJobsContext();
+      const listed = store.listJobs({
+        ...(status ? { status } : {}),
+        limit,
+      });
+      const jobs = listed.map((job) => {
+        const details = store.getJobWithDetails(job.id);
+        const steps = details?.steps ?? [];
+        const events = details?.events ?? [];
+        const completed = steps.filter((s) => s.status === "completed").length;
+        const waitingApproval = steps.filter(
+          (s) => s.status === "waiting_approval",
+        ).length;
+        const waitingSchedule = steps.filter(
+          (s) => s.status === "waiting_schedule",
+        ).length;
+        const failed = steps.filter((s) => s.status === "failed").length;
+        return {
+          ...job,
+          steps,
+          events,
+          stepsSummary: {
+            total: steps.length,
+            completed,
+            waitingApproval,
+            waitingSchedule,
+            failed,
+          },
+        };
+      });
+      sendJson(res, 200, { jobs });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/jobs") {
+      const body = await readJsonBody(req);
+      const goal = typeof body.goal === "string" ? body.goal.trim() : "";
+      const rawTitle = typeof body.title === "string" ? body.title.trim() : "";
+      const title = rawTitle || (goal ? goal.slice(0, 80) : "");
+      if (!title || !goal) {
+        sendJson(res, 400, {
+          ok: false,
+          error: "goal (and optional title) is required",
+        });
+        return;
+      }
+      const rawBudget =
+        typeof body.maxBudgetUsd === "number"
+          ? body.maxBudgetUsd
+          : typeof body.maxBudgetUsd === "string" &&
+              body.maxBudgetUsd.trim() !== ""
+            ? Number(body.maxBudgetUsd)
+            : undefined;
+      if (
+        rawBudget !== undefined &&
+        (!Number.isFinite(rawBudget) || rawBudget < 0)
+      ) {
+        sendJson(res, 400, {
+          ok: false,
+          error: "maxBudgetUsd must be a non-negative finite number",
+        });
+        return;
+      }
+      const ownerActor =
+        typeof body.ownerActor === "string" && body.ownerActor.trim()
+          ? body.ownerActor.trim()
+          : (principal?.email ?? principal?.id ?? "cockpit-user");
+      try {
+        const { store, runner } = getJobsContext();
+        let details = store.createJob({
+          title,
+          goal,
+          ownerActor,
+          ...(typeof body.profileId === "string" && body.profileId.trim()
+            ? { profileId: body.profileId.trim() }
+            : {}),
+          ...(typeof body.channelId === "string" && body.channelId.trim()
+            ? { channelId: body.channelId.trim() }
+            : {}),
+          ...(typeof body.threadTs === "string" && body.threadTs.trim()
+            ? { threadTs: body.threadTs.trim() }
+            : {}),
+          ...(rawBudget !== undefined ? { maxBudgetUsd: rawBudget } : {}),
+          ...(body.kpiTarget && typeof body.kpiTarget === "object"
+            ? {
+                kpiTarget: body.kpiTarget as {
+                  metricKey: string;
+                  targetValue?: number;
+                  baselineValue?: number;
+                },
+              }
+            : {}),
+          ...(Array.isArray(body.steps)
+            ? {
+                steps: body.steps as Parameters<
+                  JobStore["createJob"]
+                >[0]["steps"],
+              }
+            : {}),
+        });
+        if (body.runNow === true || body.startImmediately === true) {
+          const ran = await runner.runJobOnce(details.job.id);
+          if (ran) {
+            details = ran;
+          }
+        }
+        sendJson(res, 201, {
+          ok: true,
+          job: details.job,
+          steps: details.steps,
+          events: details.events,
+        });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/jobs/tick") {
+      const body = await readJsonBody(req);
+      const nowIso =
+        typeof body.nowIso === "string" && body.nowIso.trim()
+          ? body.nowIso.trim()
+          : undefined;
+      const { runner } = getJobsContext();
+      const tick = await runner.tick(nowIso);
+      sendJson(res, 200, { ok: true, ...tick });
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/kpi/scorecard") {
+      const orgName = resolveOrgName(url.searchParams.get("orgName"));
+      const rawPeriod = url.searchParams.get("periodDays");
+      const parsedPeriod = rawPeriod
+        ? Number.parseInt(rawPeriod, 10)
+        : undefined;
+      const periodDays =
+        parsedPeriod !== undefined &&
+        Number.isFinite(parsedPeriod) &&
+        parsedPeriod > 0
+          ? parsedPeriod
+          : undefined;
+      const rawRate = url.searchParams.get("hourlyRateUsd");
+      const parsedRate = rawRate ? Number(rawRate) : undefined;
+      const hourlyRateUsd =
+        parsedRate !== undefined &&
+        Number.isFinite(parsedRate) &&
+        parsedRate > 0
+          ? parsedRate
+          : undefined;
+
+      const store = getKpiStore();
+      const scorecard = store.computeScorecard({
+        orgName,
+        ledgerDb: lPath,
+        ...(periodDays !== undefined ? { periodDays } : {}),
+        ...(hourlyRateUsd !== undefined ? { hourlyRateUsd } : {}),
+      });
+      sendJson(res, 200, {
+        scorecard,
+        standardKpis: Object.values(STANDARD_SAAS_KPIS),
+      });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/kpi/record") {
+      const body = await readJsonBody(req);
+      const store = getKpiStore();
+      try {
+        if (Array.isArray(body.metrics)) {
+          const points = store.recordBaseline(
+            body.metrics as readonly KpiPointInput[],
+          );
+          sendJson(res, 201, { ok: true, points });
+          return;
+        }
+        const metricKey =
+          typeof body.metricKey === "string" ? body.metricKey.trim() : "";
+        const rawValue =
+          typeof body.value === "number"
+            ? body.value
+            : typeof body.value === "string" && body.value.trim() !== ""
+              ? Number(body.value)
+              : NaN;
+        if (!metricKey || !Number.isFinite(rawValue)) {
+          sendJson(res, 400, {
+            ok: false,
+            error: "metricKey and a finite numeric value are required",
+          });
+          return;
+        }
+        const point = store.recordMetric({
+          metricKey,
+          value: rawValue,
+          ...(typeof body.lever === "string" && body.lever.trim()
+            ? { lever: body.lever.trim() as KpiPointInput["lever"] }
+            : {}),
+          ...(typeof body.label === "string" && body.label.trim()
+            ? { label: body.label.trim() }
+            : {}),
+          ...(typeof body.unit === "string" && body.unit.trim()
+            ? { unit: body.unit.trim() }
+            : {}),
+          ...(typeof body.direction === "string" && body.direction.trim()
+            ? { direction: body.direction.trim() as KpiPointInput["direction"] }
+            : {}),
+          ...(typeof body.isBaseline === "boolean"
+            ? { isBaseline: body.isBaseline }
+            : {}),
+          ...(typeof body.source === "string" && body.source.trim()
+            ? { source: body.source.trim() }
+            : {}),
+          ...(typeof body.recordedAt === "string" && body.recordedAt.trim()
+            ? { recordedAt: body.recordedAt.trim() }
+            : {}),
+          ...(typeof body.notes === "string" && body.notes.trim()
+            ? { notes: body.notes.trim() }
+            : {}),
+        });
+        sendJson(res, 201, { ok: true, point });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/kpi/report") {
+      const orgName = resolveOrgName(url.searchParams.get("orgName"));
+      const rawPeriod = url.searchParams.get("periodDays");
+      const parsedPeriod = rawPeriod
+        ? Number.parseInt(rawPeriod, 10)
+        : undefined;
+      const periodDays =
+        parsedPeriod !== undefined &&
+        Number.isFinite(parsedPeriod) &&
+        parsedPeriod > 0
+          ? parsedPeriod
+          : undefined;
+      const rawRate = url.searchParams.get("hourlyRateUsd");
+      const parsedRate = rawRate ? Number(rawRate) : undefined;
+      const hourlyRateUsd =
+        parsedRate !== undefined &&
+        Number.isFinite(parsedRate) &&
+        parsedRate > 0
+          ? parsedRate
+          : undefined;
+
+      let activeJobsSummary: ActiveJobSummaryItem[] | undefined;
+      if (hasJobsDbAvailable()) {
+        const { store } = getJobsContext();
+        const jobs = store.listJobs({ limit: 50 });
+        if (jobs.length > 0) {
+          activeJobsSummary = jobs.map((j) => ({
+            id: j.id,
+            name: j.title,
+            schedule: j.nextRunAt ?? "on-demand",
+            status: j.status,
+            lastRunAt: j.updatedAt,
+            summary: `${j.goal} ($${j.spentUsd.toFixed(2)}/$${j.maxBudgetUsd.toFixed(2)})`,
+          }));
+        }
+      }
+
+      const report = generateTurnaroundReport({
+        kpiStore: getKpiStore(),
+        orgName,
+        ledgerDb: lPath,
+        ...(periodDays !== undefined ? { periodDays } : {}),
+        ...(hourlyRateUsd !== undefined ? { hourlyRateUsd } : {}),
+        ...(activeJobsSummary ? { activeJobsSummary } : {}),
+      });
+
+      if (url.searchParams.get("format") === "markdown") {
+        res.writeHead(200, {
+          "content-type": "text/markdown; charset=utf-8",
+          "content-disposition": 'attachment; filename="turnaround-report.md"',
+        });
+        res.end(report.markdown);
+        return;
+      }
+
+      sendJson(res, 200, report);
       return;
     }
 
@@ -1114,7 +1508,22 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       }),
     close: () =>
       new Promise<void>((resolve) => {
-        server.close(() => resolve());
+        server.close(() => {
+          try {
+            jobStoreInstance?.close();
+          } catch {
+            // ignore
+          }
+          jobStoreInstance = null;
+          jobRunnerInstance = null;
+          try {
+            kpiStoreInstance?.close();
+          } catch {
+            // ignore
+          }
+          kpiStoreInstance = null;
+          resolve();
+        });
       }),
   };
 }
