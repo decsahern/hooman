@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { basePath } from "../utils/paths.js";
 
 export type OAuthProviderId =
-  "google" | "microsoft" | "slack" | "hubspot" | "nango";
+  "google" | "microsoft" | "slack" | "hubspot" | "zendesk" | "nango";
 
 export type OAuthProviderKind = "oauth2" | "nango";
 
@@ -25,6 +25,8 @@ export type OAuthProviderConfig = {
   defaultScopes: readonly string[];
   clientIdEnv: string;
   clientSecretEnv?: string;
+  subdomainEnv?: string;
+  apiBaseUrlEnv?: string;
   extraAuthParams?: Readonly<Record<string, string>>;
   supportsPkce: boolean;
 };
@@ -79,11 +81,23 @@ export const OAUTH_PROVIDERS: Readonly<
   slack: {
     id: "slack",
     name: "Slack",
-    description: "Read Slack workspace channels and message history.",
+    description:
+      "Read Slack public/private channels, group & 1:1 DMs, threads, and user directory.",
     kind: "oauth2",
     authorizationUrl: "https://slack.com/oauth/v2/authorize",
     tokenUrl: "https://slack.com/api/oauth.v2.access",
-    defaultScopes: ["channels:read", "channels:history", "users:read"],
+    defaultScopes: [
+      "channels:read",
+      "channels:history",
+      "groups:read",
+      "groups:history",
+      "im:read",
+      "im:history",
+      "mpim:read",
+      "mpim:history",
+      "users:read",
+      "users:read.email",
+    ],
     clientIdEnv: "HOOMAN_OAUTH_SLACK_CLIENT_ID",
     clientSecretEnv: "HOOMAN_OAUTH_SLACK_CLIENT_SECRET",
     supportsPkce: true,
@@ -102,6 +116,22 @@ export const OAUTH_PROVIDERS: Readonly<
     ],
     clientIdEnv: "HOOMAN_OAUTH_HUBSPOT_CLIENT_ID",
     clientSecretEnv: "HOOMAN_OAUTH_HUBSPOT_CLIENT_SECRET",
+    supportsPkce: true,
+  },
+  zendesk: {
+    id: "zendesk",
+    name: "Zendesk",
+    description:
+      "Read Zendesk support tickets, comments, and requester/organization metadata.",
+    kind: "oauth2",
+    authorizationUrl:
+      "https://{subdomain}.zendesk.com/oauth/authorizations/new",
+    tokenUrl: "https://{subdomain}.zendesk.com/oauth/tokens",
+    defaultScopes: ["read", "tickets:read", "users:read", "organizations:read"],
+    clientIdEnv: "HOOMAN_OAUTH_ZENDESK_CLIENT_ID",
+    clientSecretEnv: "HOOMAN_OAUTH_ZENDESK_CLIENT_SECRET",
+    subdomainEnv: "HOOMAN_ZENDESK_SUBDOMAIN",
+    apiBaseUrlEnv: "HOOMAN_ZENDESK_API_BASE_URL",
     supportsPkce: true,
   },
   nango: {
@@ -123,6 +153,81 @@ export function getOAuthProvider(
     return OAUTH_PROVIDERS[providerId as OAuthProviderId];
   }
   return undefined;
+}
+
+const ZENDESK_SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/**
+ * Resolves the Zendesk API/OAuth base URL from explicit overrides or environment
+ * (`HOOMAN_ZENDESK_API_BASE_URL` or `HOOMAN_ZENDESK_SUBDOMAIN`).
+ */
+export function resolveZendeskBaseUrl(options?: {
+  subdomain?: string;
+  apiBaseUrl?: string;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = options?.env ?? process.env;
+  const rawApiBase = (
+    options?.apiBaseUrl ??
+    env.HOOMAN_ZENDESK_API_BASE_URL ??
+    ""
+  ).trim();
+  if (rawApiBase) {
+    return rawApiBase.replace(/\/+$/, "");
+  }
+
+  const rawSubdomain = (
+    options?.subdomain ??
+    env.HOOMAN_ZENDESK_SUBDOMAIN ??
+    ""
+  ).trim();
+  if (!rawSubdomain) {
+    return undefined;
+  }
+
+  const normalized = rawSubdomain
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+    .replace(/\.zendesk\.com$/i, "");
+  if (!ZENDESK_SUBDOMAIN_RE.test(normalized)) {
+    throw new Error(
+      `Invalid Zendesk subdomain "${rawSubdomain}". Expected a DNS label (e.g. "acme").`,
+    );
+  }
+  return `https://${normalized.toLowerCase()}.zendesk.com`;
+}
+
+function resolveProviderEndpointUrl(
+  provider: OAuthProviderConfig,
+  endpoint: "authorization" | "token",
+  options: {
+    overrideUrl?: string;
+    subdomain?: string;
+    apiBaseUrl?: string;
+    env: NodeJS.ProcessEnv;
+  },
+): string | undefined {
+  if (options.overrideUrl?.trim()) {
+    return options.overrideUrl.trim();
+  }
+  if (provider.id === "zendesk") {
+    const base = resolveZendeskBaseUrl({
+      ...(options.subdomain ? { subdomain: options.subdomain } : {}),
+      ...(options.apiBaseUrl ? { apiBaseUrl: options.apiBaseUrl } : {}),
+      env: options.env,
+    });
+    if (!base) {
+      throw new Error(
+        `Zendesk OAuth requires HOOMAN_ZENDESK_SUBDOMAIN (or HOOMAN_ZENDESK_API_BASE_URL / explicit ${endpoint}Url override).`,
+      );
+    }
+    return endpoint === "authorization"
+      ? `${base}/oauth/authorizations/new`
+      : `${base}/oauth/tokens`;
+  }
+  return endpoint === "authorization"
+    ? provider.authorizationUrl
+    : provider.tokenUrl;
 }
 
 export type PkcePair = {
@@ -177,6 +282,8 @@ export type StartOAuthFlowOptions = {
   scopes?: readonly string[];
   authorizationUrl?: string;
   tokenUrl?: string;
+  subdomain?: string;
+  apiBaseUrl?: string;
   ttlMs?: number;
   env?: NodeJS.ProcessEnv;
 };
@@ -228,7 +335,29 @@ export function startOAuthFlow(
   const ttlMs = Math.max(1_000, options.ttlMs ?? DEFAULT_OAUTH_STATE_TTL_MS);
   const expiresAtMs = now + ttlMs;
 
-  const authBase = options.authorizationUrl ?? provider.authorizationUrl;
+  const authBase = resolveProviderEndpointUrl(provider, "authorization", {
+    ...(options.authorizationUrl
+      ? { overrideUrl: options.authorizationUrl }
+      : {}),
+    ...(options.subdomain ? { subdomain: options.subdomain } : {}),
+    ...(options.apiBaseUrl ? { apiBaseUrl: options.apiBaseUrl } : {}),
+    env,
+  });
+  if (!authBase) {
+    throw new Error(
+      `Provider "${provider.id}" does not define an authorizationUrl.`,
+    );
+  }
+  const resolvedTokenUrl =
+    options.tokenUrl ??
+    (provider.id === "zendesk"
+      ? resolveProviderEndpointUrl(provider, "token", {
+          ...(options.subdomain ? { subdomain: options.subdomain } : {}),
+          ...(options.apiBaseUrl ? { apiBaseUrl: options.apiBaseUrl } : {}),
+          env,
+        })
+      : undefined);
+
   const url = new URL(authBase);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", clientId);
@@ -254,7 +383,7 @@ export function startOAuthFlow(
     codeVerifier: pkce.codeVerifier,
     scopes,
     clientId,
-    ...(options.tokenUrl ? { tokenUrl: options.tokenUrl } : {}),
+    ...(resolvedTokenUrl ? { tokenUrl: resolvedTokenUrl } : {}),
     createdAt: now,
     expiresAt: expiresAtMs,
   });
@@ -574,6 +703,8 @@ export type RefreshOAuthTokenOptions = {
   clientId?: string;
   clientSecret?: string;
   tokenUrl?: string;
+  subdomain?: string;
+  apiBaseUrl?: string;
   fetchImpl?: typeof fetch;
   vaultPath?: string;
   persist?: boolean;
@@ -590,7 +721,13 @@ export async function refreshOAuthToken(
     );
   }
 
-  const tokenUrl = options.tokenUrl ?? provider.tokenUrl;
+  const env = options.env ?? process.env;
+  const tokenUrl = resolveProviderEndpointUrl(provider, "token", {
+    ...(options.tokenUrl ? { overrideUrl: options.tokenUrl } : {}),
+    ...(options.subdomain ? { subdomain: options.subdomain } : {}),
+    ...(options.apiBaseUrl ? { apiBaseUrl: options.apiBaseUrl } : {}),
+    env,
+  });
   if (!tokenUrl) {
     throw new Error(`Provider "${provider.id}" does not define a tokenUrl.`);
   }
@@ -607,7 +744,6 @@ export async function refreshOAuthToken(
     );
   }
 
-  const env = options.env ?? process.env;
   const clientId = (options.clientId ?? env[provider.clientIdEnv] ?? "").trim();
   if (!clientId) {
     throw new Error(
@@ -693,8 +829,24 @@ export function listOAuthProviderStatuses(options?: {
 
   return (Object.values(OAUTH_PROVIDERS) as OAuthProviderConfig[]).map(
     (provider) => {
-      const requiredEnvVars = [provider.clientIdEnv];
-      const missingEnvVars = requiredEnvVars.filter((key) => !env[key]?.trim());
+      const requiredEnvVars = [
+        provider.clientIdEnv,
+        ...(provider.subdomainEnv ? [provider.subdomainEnv] : []),
+      ];
+      const missingEnvVars = requiredEnvVars.filter((key) => {
+        if (env[key]?.trim()) {
+          return false;
+        }
+        if (
+          provider.subdomainEnv &&
+          key === provider.subdomainEnv &&
+          provider.apiBaseUrlEnv &&
+          env[provider.apiBaseUrlEnv]?.trim()
+        ) {
+          return false;
+        }
+        return true;
+      });
       const configured = missingEnvVars.length === 0;
       const stored = tokens[provider.id];
 

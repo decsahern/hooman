@@ -93,13 +93,14 @@ describe("OAuth 2.0 PKCE + vault + Nango bridge", () => {
     expect(pkce.codeChallenge).toBe(expectedChallenge);
   });
 
-  it("exposes Big 4 SME OAuth providers plus Nango bridge in registry", () => {
+  it("exposes SME OAuth providers plus Zendesk and Nango bridge in registry", () => {
     expect(Object.keys(OAUTH_PROVIDERS).sort()).toEqual([
       "google",
       "hubspot",
       "microsoft",
       "nango",
       "slack",
+      "zendesk",
     ]);
     expect(OAUTH_PROVIDERS.google.clientIdEnv).toBe(
       "HOOMAN_OAUTH_GOOGLE_CLIENT_ID",
