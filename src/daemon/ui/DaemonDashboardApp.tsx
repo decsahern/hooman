@@ -4,6 +4,7 @@ import { theme } from "../../core/theme.js";
 import type { DaemonDashboardStore } from "../dashboard/store.js";
 import type { DaemonDashboardSnapshot } from "../dashboard/types.js";
 import { Footer } from "./Footer.js";
+import { formatElapsed } from "./format.js";
 import { Header } from "./Header.js";
 import { Lane } from "./Lane.js";
 
@@ -57,12 +58,28 @@ export function DaemonDashboardApp({ store, onQuit }: DaemonDashboardAppProps) {
     };
   }, [store]);
 
+  const pendingApprovals = snapshot.harness?.pendingApprovals ?? [];
+  const headApproval = pendingApprovals[0];
+
   useInput((input, key) => {
-    if (input === "q" || (key.ctrl && input === "c")) {
+    const lower = input.toLowerCase();
+    if (lower === "q" || (key.ctrl && lower === "c")) {
       onQuit();
       return;
     }
-    if (input === "l") {
+    if (!key.ctrl && !key.meta && headApproval) {
+      if (lower === "a") {
+        store.decideApproval(headApproval.id, true);
+        setSnapshot(store.snapshot());
+        return;
+      }
+      if (lower === "d") {
+        store.decideApproval(headApproval.id, false);
+        setSnapshot(store.snapshot());
+        return;
+      }
+    }
+    if (lower === "l") {
       setShowDiagnostics((prev) => !prev);
       return;
     }
@@ -77,13 +94,54 @@ export function DaemonDashboardApp({ store, onQuit }: DaemonDashboardAppProps) {
   const diagnosticRows = showDiagnostics
     ? Math.min(8, snapshot.diagnostics.length + 1)
     : 0;
-  const headerFooterRows = 7;
+  const approvalBannerRows = headApproval ? 4 : 0;
+  const headerFooterRows = 8 + approvalBannerRows;
   const availableRows = Math.max(4, rows - headerFooterRows - diagnosticRows);
   const maxVisiblePerLane = Math.max(1, Math.floor(availableRows / 4));
 
   return (
     <Box flexDirection="column" width={columns}>
       <Header snapshot={snapshot} />
+      {headApproval ? (
+        <Box
+          flexDirection="column"
+          borderStyle="single"
+          borderColor={theme.warning}
+          paddingX={1}
+          marginBottom={1}
+        >
+          <Text wrap="truncate-end">
+            <Text bold color={theme.warning}>
+              Approval queue
+            </Text>
+            <Text color={theme.muted}>
+              {pendingApprovals.length > 1
+                ? ` (1 of ${pendingApprovals.length})`
+                : " (1 pending)"}
+            </Text>
+            {" \u00b7 "}
+            <Text bold>{headApproval.title}</Text>
+            {headApproval.toolName ? (
+              <Text color={theme.info}>{` [${headApproval.toolName}]`}</Text>
+            ) : null}
+            {headApproval.profileId ? (
+              <Text color={theme.secondary}>
+                {` (${headApproval.profileId})`}
+              </Text>
+            ) : null}
+            <Text color={theme.muted}>
+              {` \u00b7 ${formatElapsed(headApproval.createdAt, snapshot.now)} ago \u00b7 `}
+            </Text>
+            <Text bold color={theme.success}>
+              a approve
+            </Text>
+            <Text color={theme.muted}>{" \u00b7 "}</Text>
+            <Text bold color={theme.error}>
+              d deny
+            </Text>
+          </Text>
+        </Box>
+      ) : null}
       {wide ? (
         <Box flexDirection="row" gap={1}>
           {LANES.map((lane) => (
@@ -138,7 +196,10 @@ export function DaemonDashboardApp({ store, onQuit }: DaemonDashboardAppProps) {
             ))}
         </Box>
       ) : null}
-      <Footer showingDiagnostics={showDiagnostics} />
+      <Footer
+        showingDiagnostics={showDiagnostics}
+        hasPendingApproval={pendingApprovals.length > 0}
+      />
     </Box>
   );
 }

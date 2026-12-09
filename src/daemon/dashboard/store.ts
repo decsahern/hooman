@@ -7,6 +7,9 @@ import type {
   DaemonAcpChildState,
   DaemonDashboardSnapshot,
   DaemonDisposeReason,
+  DaemonHarnessMetrics,
+  DaemonPendingApproval,
+  DaemonPendingApprovalInput,
   DaemonSessionCard,
 } from "./types.js";
 
@@ -53,6 +56,15 @@ export class DaemonDashboardStore {
   #disposed: DaemonSessionCard[] = [];
   #diagnostics: string[] = [];
   #poolStats = { active: 0, max: 1, waiting: 0 };
+  #harness: DaemonHarnessMetrics = {
+    todaySpendUsd: 0,
+    policyDenials: 0,
+    hookBlocks: 0,
+    activeProfiles: [],
+    scheduledCrons: 0,
+    pendingApprovals: [],
+  };
+  #approvalCallbacks = new Map<string, (approved: boolean) => void>();
   #listeners = new Set<() => void>();
   #notifyTimer: NodeJS.Timeout | null = null;
 
@@ -127,6 +139,83 @@ export class DaemonDashboardStore {
   public setDraining(draining: boolean): void {
     this.#draining = draining;
     this.#notify();
+  }
+
+  public setHarnessMetrics(partial: Partial<DaemonHarnessMetrics>): void {
+    if (partial.todaySpendUsd !== undefined) {
+      this.#harness.todaySpendUsd = partial.todaySpendUsd;
+    }
+    if ("dailyBudgetUsd" in partial) {
+      this.#harness.dailyBudgetUsd = partial.dailyBudgetUsd;
+    }
+    if (partial.policyDenials !== undefined) {
+      this.#harness.policyDenials = partial.policyDenials;
+    }
+    if (partial.hookBlocks !== undefined) {
+      this.#harness.hookBlocks = partial.hookBlocks;
+    }
+    if (partial.activeProfiles !== undefined) {
+      this.#harness.activeProfiles = [...partial.activeProfiles];
+    }
+    if (partial.scheduledCrons !== undefined) {
+      this.#harness.scheduledCrons = partial.scheduledCrons;
+    }
+    if (partial.pendingApprovals !== undefined) {
+      this.#harness.pendingApprovals = partial.pendingApprovals.map((item) => ({
+        ...item,
+      }));
+      const activeIds = new Set(
+        this.#harness.pendingApprovals.map((item) => item.id),
+      );
+      for (const id of this.#approvalCallbacks.keys()) {
+        if (!activeIds.has(id)) {
+          this.#approvalCallbacks.delete(id);
+        }
+      }
+    }
+    this.#notify();
+  }
+
+  public enqueueApproval(
+    item: DaemonPendingApprovalInput,
+    onDecision?: (approved: boolean) => void,
+  ): void {
+    const normalized: DaemonPendingApproval = {
+      id: item.id,
+      title: item.title,
+      ...(item.toolName !== undefined ? { toolName: item.toolName } : {}),
+      ...(item.profileId !== undefined ? { profileId: item.profileId } : {}),
+      createdAt: item.createdAt ?? Date.now(),
+    };
+    const existingIndex = this.#harness.pendingApprovals.findIndex(
+      (entry) => entry.id === normalized.id,
+    );
+    if (existingIndex >= 0) {
+      this.#harness.pendingApprovals[existingIndex] = normalized;
+    } else {
+      this.#harness.pendingApprovals.push(normalized);
+    }
+    if (onDecision) {
+      this.#approvalCallbacks.set(normalized.id, onDecision);
+    } else {
+      this.#approvalCallbacks.delete(normalized.id);
+    }
+    this.#notify();
+  }
+
+  public decideApproval(id: string, approved: boolean): boolean {
+    const index = this.#harness.pendingApprovals.findIndex(
+      (entry) => entry.id === id,
+    );
+    if (index < 0) {
+      return false;
+    }
+    this.#harness.pendingApprovals.splice(index, 1);
+    const callback = this.#approvalCallbacks.get(id);
+    this.#approvalCallbacks.delete(id);
+    this.#notify();
+    callback?.(approved);
+    return true;
   }
 
   public addDiagnostic(line: string): void {
@@ -351,6 +440,19 @@ export class DaemonDashboardStore {
       inProgress,
       disposed,
       diagnostics: this.#diagnostics.slice(-40),
+      harness: {
+        todaySpendUsd: this.#harness.todaySpendUsd,
+        ...(this.#harness.dailyBudgetUsd !== undefined
+          ? { dailyBudgetUsd: this.#harness.dailyBudgetUsd }
+          : {}),
+        policyDenials: this.#harness.policyDenials,
+        hookBlocks: this.#harness.hookBlocks,
+        activeProfiles: [...this.#harness.activeProfiles],
+        scheduledCrons: this.#harness.scheduledCrons,
+        pendingApprovals: this.#harness.pendingApprovals.map((item) => ({
+          ...item,
+        })),
+      },
     };
   }
 }

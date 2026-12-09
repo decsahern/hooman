@@ -50,6 +50,31 @@ export type DaemonSessionCard = {
 export type DaemonAcpChildState =
   "starting" | "connected" | "reconnecting" | "stopped";
 
+export type DaemonPendingApproval = {
+  id: string;
+  title: string;
+  toolName?: string;
+  profileId?: string;
+  createdAt: number;
+};
+
+export type DaemonPendingApprovalInput = Omit<
+  DaemonPendingApproval,
+  "createdAt"
+> & {
+  createdAt?: number;
+};
+
+export type DaemonHarnessMetrics = {
+  todaySpendUsd: number;
+  dailyBudgetUsd?: number;
+  policyDenials: number;
+  hookBlocks: number;
+  activeProfiles: string[];
+  scheduledCrons: number;
+  pendingApprovals: DaemonPendingApproval[];
+};
+
 export type DaemonDashboardSnapshot = {
   startedAt: number;
   now: number;
@@ -72,4 +97,5 @@ export type DaemonDashboardSnapshot = {
   inProgress: DaemonSessionCard[];
   disposed: DaemonSessionCard[];
   diagnostics: string[];
+  harness?: DaemonHarnessMetrics;
 };

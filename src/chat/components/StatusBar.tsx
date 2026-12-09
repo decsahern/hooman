@@ -20,7 +20,7 @@ function contextUsageColor(ratio: number): string {
   return theme.success;
 }
 
-type StatusBarProps = {
+export type StatusBarProps = {
   running: boolean;
   currentModel: string;
   reasoningEffort?: string;
@@ -44,9 +44,15 @@ type StatusBarProps = {
   contextUsage?: { used: number; size: number };
   /** Cumulative session cost in USD; only set when pricing was resolved. */
   costUsd?: number;
+  /** Optional policy shield state override; defaults to active. */
+  policyActive?: boolean;
+  /** Optional hook count override for the live harness strip. */
+  hookCount?: number;
+  /** Optional artifact count summary for the live harness strip. */
+  artifactCount?: number;
 };
 
-function sessionModeValueColor(mode: string): string | undefined {
+function sessionModeValueColor(mode: string): string {
   const normalized = mode.trim().toLowerCase();
   if (normalized === "plan") {
     return theme.warning;
@@ -63,7 +69,7 @@ function sessionModeValueColor(mode: string): string | undefined {
   if (normalized === "design") {
     return theme.secondary;
   }
-  return undefined;
+  return theme.primary;
 }
 
 /** Ink color for the reasoning effort/level token (labels stay muted). */
@@ -96,6 +102,9 @@ export function StatusBar({
   usage,
   contextUsage,
   costUsd,
+  policyActive,
+  hookCount,
+  artifactCount,
 }: StatusBarProps) {
   // Latest-request token meter. Usage is normalized to the additive shape
   // (see src/core/models/usage.ts): `inputTokens` is only the uncached portion,
@@ -148,10 +157,28 @@ export function StatusBar({
       <Text color={theme.muted}>cost: {formatCostUsd(costUsd)}</Text>,
     );
   }
+  const policy = loadEffectivePolicy();
+  const hooks = loadEffectiveHooks();
+  const ruleCount = policy.deny.length + policy.requireApproval.length;
+  const effectiveHookCount =
+    hookCount ??
+    hooks.PreToolUse.length + hooks.PostToolUse.length + hooks.Stop.length;
+  const isPolicyActive = policyActive ?? true;
+  const policyStatusColor = !isPolicyActive
+    ? theme.muted
+    : hooks.untrustedProjectHooksPath
+      ? theme.warning
+      : ruleCount > 0 || policy.secretScan.enabled
+        ? theme.success
+        : theme.info;
+
   return (
     <Box marginTop={1} flexDirection="column">
       <Text>
-        <Text color={theme.muted}>model: </Text>
+        <Text bold color={sessionModeValueColor(sessionMode)}>
+          [{sessionMode}]
+        </Text>
+        <Text color={theme.muted}> • model: </Text>
         <Text bold>{currentModel}</Text>
         {reasoningEffort ? (
           <>
@@ -161,40 +188,32 @@ export function StatusBar({
             </Text>
           </>
         ) : null}
-        <Text color={theme.muted}> • mode: </Text>
-        <Text color={sessionModeValueColor(sessionMode)}>{sessionMode}</Text>
         <Text color={theme.muted}> • yolo: </Text>
         <Text color={yoloOn ? theme.error : theme.success}>
           {yoloOn ? "on" : "off"}
         </Text>
-        {(() => {
-          const policy = loadEffectivePolicy();
-          const hooks = loadEffectiveHooks();
-          const ruleCount = policy.deny.length + policy.requireApproval.length;
-          const hookCount =
-            hooks.PreToolUse.length +
-            hooks.PostToolUse.length +
-            hooks.Stop.length;
-          if (
-            ruleCount === 0 &&
-            hookCount === 0 &&
-            !hooks.untrustedProjectHooksPath
-          ) {
-            return null;
-          }
-          return (
-            <>
-              <Text color={theme.muted}> • shield: </Text>
-              <Text
-                color={
-                  hooks.untrustedProjectHooksPath ? theme.warning : theme.info
-                }
-              >
-                {`${ruleCount}p/${hookCount}h`}
-              </Text>
-            </>
-          );
-        })()}
+        <Text color={theme.muted}> • Policy: </Text>
+        <Text color={policyStatusColor}>
+          {isPolicyActive ? "active" : "off"}
+        </Text>
+        {ruleCount > 0 ? (
+          <Text color={theme.muted}>{` (${ruleCount})`}</Text>
+        ) : null}
+        {hooks.untrustedProjectHooksPath ? (
+          <Text color={theme.warning}> (untrusted hooks)</Text>
+        ) : null}
+        {effectiveHookCount > 0 ? (
+          <>
+            <Text color={theme.muted}> • hooks: </Text>
+            <Text color={theme.info}>{effectiveHookCount}</Text>
+          </>
+        ) : null}
+        {artifactCount !== undefined && artifactCount > 0 ? (
+          <>
+            <Text color={theme.muted}> • artifacts: </Text>
+            <Text color={theme.secondary}>{artifactCount}</Text>
+          </>
+        ) : null}
       </Text>
       {usageSegments.length > 0 ? (
         <Text>
