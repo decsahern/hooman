@@ -45,7 +45,11 @@ import {
 import { createSessionConfig } from "./core/session-config.js";
 import { getModeState, type SessionMode } from "./core/state/session-mode.js";
 import { isYoloEnabled } from "./core/state/yolo.js";
-import { formatModeNames, getModeIds } from "./core/modes/index.js";
+import {
+  formatModeNames,
+  getModeIds,
+  isKnownSessionMode,
+} from "./core/modes/index.js";
 import {
   latestCliSession,
   listCliSessions,
@@ -1051,14 +1055,155 @@ hooksCmd
     finalizeExit(0);
   });
 
+function extractAgentReplyText(response: unknown): string {
+  if (!response || typeof response !== "object") {
+    return "";
+  }
+  const value = response as {
+    lastMessage?: { content?: unknown[] };
+    message?: { content?: unknown[] };
+  };
+  const blocks = value.lastMessage?.content ?? value.message?.content ?? [];
+  return blocks
+    .map((block) => {
+      if (!block || typeof block !== "object") {
+        return "";
+      }
+      const text = (block as { text?: unknown }).text;
+      return typeof text === "string" ? text : "";
+    })
+    .join("")
+    .trim();
+}
+
+async function runGroundedKnowledgeFallback(
+  cwd: string,
+  message: string,
+): Promise<string> {
+  const { KnowledgeStore } = await import("./core/knowledge/index.js");
+  const { knowledgeDbPath } = await import("./core/utils/paths.js");
+  const store = new KnowledgeStore(knowledgeDbPath("project", cwd));
+  try {
+    const search = store.search(message, { limit: 5 });
+    if (!search.grounded || search.hits.length === 0) {
+      return (
+        search.message ??
+        "I don't have verified information on that yet. Try saving meeting notes in Chief of Staff or connecting your tools under Connectors."
+      );
+    }
+    return [
+      "Grounded answer from company knowledge:",
+      "",
+      ...search.hits.map(
+        (h) =>
+          `• [${h.record.type} · ${h.record.authority}] ${h.record.title}: ${h.record.compiledTruth} (source: ${h.record.source})`,
+      ),
+    ].join("\n");
+  } finally {
+    store.close();
+  }
+}
+
+function createConsoleChatRunner(
+  cwd: string,
+): (input: { message: string; mode: string }) => Promise<string> {
+  const sessionId = crypto.randomUUID();
+  return async ({ message, mode }) => {
+    const { getCockpitSetupStatus } = await import("./console/index.js");
+    const status = getCockpitSetupStatus({ cwd });
+    if (!status.hasModel) {
+      return runGroundedKnowledgeFallback(cwd, message);
+    }
+
+    const resolvedMode: SessionMode = isKnownSessionMode(mode) ? mode : "ask";
+
+    let manager: { disconnect: () => Promise<void> } | null = null;
+    try {
+      const runtimeConfig = createRuntimeConfig();
+      const booted = await bootstrap(
+        "default",
+        {
+          userId: "console",
+          sessionId,
+          yolo: false,
+          mode: resolvedMode,
+        },
+        false,
+        runtimeConfig,
+      );
+      manager = booted.mcp.manager;
+      try {
+        const response = await runWithAgentMemoryScope(booted.agent, () =>
+          booted.agent.invoke(message),
+        );
+        const text = extractAgentReplyText(response);
+        if (text) {
+          return text;
+        }
+      } finally {
+        try {
+          await flushAgentMemory(booted.agent);
+        } catch {}
+      }
+    } catch {
+      // Fall back gracefully to grounded local knowledge when live inference is unavailable.
+    } finally {
+      try {
+        await manager?.disconnect();
+      } catch {}
+    }
+
+    return runGroundedKnowledgeFallback(cwd, message);
+  };
+}
+
+function createConsoleDigestDeliverer() {
+  return async (input: {
+    channel: "slack" | "teams" | "email";
+    webhookUrl: string;
+    title: string;
+    markdown: string;
+  }): Promise<{ ok: boolean; status?: number; error?: string }> => {
+    const { deliverChiefOfStaffDigest } =
+      await import("./core/chief-of-staff/index.js");
+    const result = await deliverChiefOfStaffDigest({
+      channel: input.channel,
+      webhookUrl: input.webhookUrl,
+      title: input.title,
+      markdown: input.markdown,
+    });
+    return {
+      ok: result.ok,
+      ...(result.statusCode !== undefined ? { status: result.statusCode } : {}),
+      ...(result.error !== undefined ? { error: result.error } : {}),
+    };
+  };
+}
+
 program
   .command("console")
   .description("Start the local self-hosted Enterprise Operator Web Console.")
+  .option("--host <host>", "Host interface to bind (default: 127.0.0.1).")
   .option("--port <port>", "Port to bind on 127.0.0.1.", "4173")
-  .action(async (options: { port: string }) => {
+  .action(async (options: { host?: string; port: string }) => {
     const { createConsoleServer } = await import("./console/index.js");
-    const port = Number.parseInt(options.port, 10) || 4173;
-    const srv = createConsoleServer({ port });
+    const cwd = process.cwd();
+    const host =
+      options.host?.trim() ||
+      process.env.HOOMAN_CONSOLE_HOST?.trim() ||
+      "127.0.0.1";
+    const port =
+      Number.parseInt(
+        options.port || process.env.HOOMAN_CONSOLE_PORT || "4173",
+        10,
+      ) || 4173;
+    const srv = createConsoleServer({
+      cwd,
+      host,
+      port,
+      runChatTurn: createConsoleChatRunner(cwd),
+      deliverDigest: createConsoleDigestDeliverer(),
+    });
     const bound = await srv.start();
     console.log(
       `Hooman Operator Console listening at http://${bound.host}:${bound.port}`,
@@ -1082,34 +1227,123 @@ program
     "Organization name when initializing.",
     "Organization",
   )
+  .option("--host <host>", "Host interface to bind (default: 127.0.0.1).")
   .option("--port <port>", "Port to bind on 127.0.0.1.", "4173")
-  .action(async (options: { name: string; port: string }) => {
-    const { existsSync } = await import("node:fs");
-    const { join } = await import("node:path");
-    const cwd = process.cwd();
-    if (!existsSync(join(cwd, ".hooman"))) {
-      initOrgWorkspace({
-        targetDir: cwd,
-        orgName: options.name,
-        preset: "full",
+  .option("--no-open", "Start the Cockpit without opening a browser window.")
+  .action(
+    async (options: {
+      name: string;
+      host?: string;
+      port: string;
+      open: boolean;
+    }) => {
+      const { existsSync } = await import("node:fs");
+      const { join } = await import("node:path");
+      const cwd = process.cwd();
+      if (!existsSync(join(cwd, ".hooman"))) {
+        initOrgWorkspace({
+          targetDir: cwd,
+          orgName: options.name,
+          preset: "full",
+        });
+      }
+      const { createConsoleServer } = await import("./console/index.js");
+      const { openExternalBrowser } = await import("./core/utils/browser.js");
+      const host =
+        options.host?.trim() ||
+        process.env.HOOMAN_CONSOLE_HOST?.trim() ||
+        "127.0.0.1";
+      const port =
+        Number.parseInt(
+          options.port || process.env.HOOMAN_CONSOLE_PORT || "4173",
+          10,
+        ) || 4173;
+      const srv = createConsoleServer({
+        cwd,
+        host,
+        port,
+        runChatTurn: createConsoleChatRunner(cwd),
+        deliverDigest: createConsoleDigestDeliverer(),
       });
-    }
-    const { createConsoleServer } = await import("./console/index.js");
-    const { openExternalBrowser } = await import("./core/utils/browser.js");
-    const port = Number.parseInt(options.port, 10) || 4173;
-    const srv = createConsoleServer({ cwd, port });
-    const bound = await srv.start();
-    const url = `http://${bound.host}:${bound.port}`;
-    console.log(`Hooman CEO Cockpit running at ${url}`);
-    await openExternalBrowser(url).catch(() => {});
-    await new Promise<void>((resolve) => {
-      const stop = () => resolve();
-      process.once("SIGINT", stop);
-      process.once("SIGTERM", stop);
-    });
-    await srv.close();
-    finalizeExit(0);
-  });
+      const bound = await srv.start();
+      const url = `http://${bound.host}:${bound.port}`;
+      console.log(`Hooman CEO Cockpit running at ${url}`);
+      if (options.open !== false) {
+        await openExternalBrowser(url).catch(() => {});
+      }
+      await new Promise<void>((resolve) => {
+        const stop = () => resolve();
+        process.once("SIGINT", stop);
+        process.once("SIGTERM", stop);
+      });
+      await srv.close();
+      finalizeExit(0);
+    },
+  );
+
+program
+  .command("install-app")
+  .description(
+    "Install a zero-terminal desktop launcher shortcut for the Hooman CEO Cockpit.",
+  )
+  .addOption(
+    new Option(
+      "--platform <platform>",
+      "Target platform override (win32, darwin, or linux).",
+    ).choices(["win32", "darwin", "linux"]),
+  )
+  .option("--port <port>", "Localhost port for Hooman Cockpit.", "4173")
+  .option("--workspace <dir>", "Workspace directory for Hooman Cockpit.")
+  .option("--output-dir <dir>", "Custom output directory for generated files.")
+  .option("--name <name>", "Display name for the desktop application shortcut.")
+  .option(
+    "--no-autostart",
+    "Do not install a macOS LaunchAgent for silent login autostart.",
+  )
+  .option(
+    "--dry-run",
+    "Preview launcher files to create without writing anything to disk.",
+    false,
+  )
+  .action(
+    async (options: {
+      platform?: "win32" | "darwin" | "linux";
+      port: string;
+      workspace?: string;
+      outputDir?: string;
+      name?: string;
+      autostart: boolean;
+      dryRun: boolean;
+    }) => {
+      const { installDesktopLauncher } = await import("./desktop/index.js");
+      const port = Number.parseInt(options.port, 10) || 4173;
+      const result = installDesktopLauncher({
+        ...(options.platform ? { platform: options.platform } : {}),
+        port,
+        cliPath: fileURLToPath(import.meta.url),
+        workspaceDir: options.workspace ?? process.cwd(),
+        ...(options.outputDir ? { outputDir: options.outputDir } : {}),
+        ...(options.name ? { appName: options.name } : {}),
+        installAutoStart: options.autostart !== false,
+        dryRun: Boolean(options.dryRun),
+      });
+      console.log(
+        `${result.dryRun ? "[dry-run] Planned" : "Installed"} Hooman desktop launcher (${result.platform}) at ${result.primaryPath}`,
+      );
+      console.log(`Cockpit URL: ${result.url}`);
+      console.log(`Files (${result.files.length}):`);
+      for (const file of result.files) {
+        console.log(`  - [${file.kind}] ${file.path}`);
+      }
+      if (result.instructions.length > 0) {
+        console.log("Next steps:");
+        for (const step of result.instructions) {
+          console.log(`  ${step}`);
+        }
+      }
+      finalizeExit(0);
+    },
+  );
 
 program
   .command("eval")

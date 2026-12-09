@@ -10,6 +10,11 @@ import {
   CONFIG_ID_YOLO,
 } from "../acp/session-config.js";
 import type { ChannelOrigin } from "../core/approvals/channel-ask.js";
+import {
+  ExecutionLedger,
+  isLedgerEnabled,
+  resolveDailyBudgetUsd,
+} from "../core/governance/index.js";
 import { HOOMAN_CHANNEL } from "../core/mcp/index.js";
 import type {
   ChannelMessage,
@@ -327,11 +332,69 @@ export async function main(options: RunDaemonOptions): Promise<void> {
   );
   const cronScheduler = new CronTriggerScheduler();
   let cronTimer: NodeJS.Timeout | null = null;
+  let harnessMetricsTimer: NodeJS.Timeout | null = null;
   const activeCronTriggers = profiles.flatMap((profile) =>
     (profile.triggers?.cron ?? [])
       .filter((t) => t.enabled)
       .map((trigger) => ({ profile, trigger })),
   );
+
+  const profileBudgetSum = profiles.reduce(
+    (sum, profile) => sum + (profile.dailyBudgetUsd ?? 0),
+    0,
+  );
+  const effectiveDailyBudgetUsd =
+    resolveDailyBudgetUsd() ??
+    (profileBudgetSum > 0 ? profileBudgetSum : undefined);
+
+  function refreshHarnessMetrics(): void {
+    if (!dashboard) {
+      return;
+    }
+    let todaySpendUsd = 0;
+    let policyDenials = 0;
+    let hookBlocks = 0;
+    if (isLedgerEnabled()) {
+      let ledger: ExecutionLedger | null = null;
+      try {
+        ledger = new ExecutionLedger();
+        todaySpendUsd = ledger.spendForDay({}).costUsd;
+        const todayStartIso = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+        policyDenials = ledger.query({
+          sinceIso: todayStartIso,
+          eventType: "policy_deny",
+          limit: 1000,
+        }).length;
+        hookBlocks = ledger.query({
+          sinceIso: todayStartIso,
+          eventType: "hook_block",
+          limit: 1000,
+        }).length;
+      } catch {
+        // Harness telemetry is best-effort and must never interrupt daemon loops.
+      } finally {
+        try {
+          ledger?.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    dashboard.setHarnessMetrics({
+      todaySpendUsd,
+      dailyBudgetUsd: effectiveDailyBudgetUsd,
+      policyDenials,
+      hookBlocks,
+      activeProfiles: profiles.map((profile) => profile.id),
+      scheduledCrons: activeCronTriggers.length,
+    });
+  }
+
+  if (dashboard) {
+    refreshHarnessMetrics();
+    harnessMetricsTimer = setInterval(refreshHarnessMetrics, 5_000);
+    harnessMetricsTimer.unref?.();
+  }
   if (activeCronTriggers.length > 0) {
     debug(`started cron trigger loop (${activeCronTriggers.length} enabled)`);
     cronTimer = setInterval(() => {
@@ -436,6 +499,9 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     dashboard?.setDraining(true);
     if (cronTimer) {
       clearInterval(cronTimer);
+    }
+    if (harnessMetricsTimer) {
+      clearInterval(harnessMetricsTimer);
     }
     if (webhookServer) {
       await webhookServer.close();

@@ -157,6 +157,7 @@ export {
   type AskUserResponse,
 } from "./core/tools/ask-user.js";
 export {
+  buildShellChildEnv,
   clearShellJobManager,
   createShellTools,
   getShellJobManager,
@@ -437,3 +438,4 @@ export * from "./core/commands/index.js";
 export * from "./core/connectors/index.js";
 export * from "./core/chief-of-staff/index.js";
 export * from "./console/index.js";
+export * from "./desktop/index.js";
