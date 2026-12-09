@@ -12,7 +12,10 @@ import {
 } from "../core/chief-of-staff/index.js";
 import {
   checkConnectorStatuses,
+  listCustomMcpServers,
+  removeMcpServer,
   saveConnectorToMcpConfig,
+  saveCustomMcpServer,
 } from "../core/connectors/index.js";
 import {
   ExecutionLedger,
@@ -28,6 +31,7 @@ import {
   type JobStepExecutor,
 } from "../core/jobs/index.js";
 import {
+  autoIngestWorkspaceContext,
   KnowledgeStore,
   type KnowledgeViewerContext,
 } from "../core/knowledge/index.js";
@@ -60,9 +64,12 @@ import {
   mcpJsonPath,
 } from "../core/utils/paths.js";
 import {
+  draftWorkflowFromDescription,
   findWorkflow,
   loadWorkflows,
   runWorkflow,
+  saveWorkflowDefinition,
+  type WorkflowDefinition,
 } from "../core/workflows/index.js";
 import { loadDaemonProfiles } from "../daemon/profiles/index.js";
 import { ApprovalInbox, type ApprovalStatus } from "./approval-queue.js";
@@ -401,6 +408,10 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
         typeof body.modelId === "string" ? body.modelId : undefined;
       const baseUrl =
         typeof body.baseUrl === "string" ? body.baseUrl : undefined;
+      const fastModelId =
+        typeof body.fastModelId === "string" ? body.fastModelId : undefined;
+      const deepModelId =
+        typeof body.deepModelId === "string" ? body.deepModelId : undefined;
       const dailyBudgetUsd =
         typeof body.dailyBudgetUsd === "number"
           ? body.dailyBudgetUsd
@@ -416,6 +427,8 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
           provider,
           apiKey,
           modelId,
+          fastModelId,
+          deepModelId,
           baseUrl,
           dailyBudgetUsd,
         });
@@ -1203,8 +1216,92 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
       return;
     }
 
+    if (method === "POST" && url.pathname === "/api/knowledge/auto-ingest") {
+      const body = await readJsonBody(req);
+      const includeSync = body.includeSync === true;
+      const kStore = new KnowledgeStore(kPath);
+      try {
+        const workspace = autoIngestWorkspaceContext({
+          cwd,
+          store: kStore,
+        });
+        let syncResults;
+        if (includeSync) {
+          const engine = new SyncEngine({
+            store: kStore,
+            statePath: syncStatePath,
+            vaultPath,
+            ...(options.syncFetchImpl
+              ? { fetchImpl: options.syncFetchImpl }
+              : {}),
+          });
+          syncResults = await engine.syncAllConnected({});
+        }
+        sendJson(res, 200, {
+          ok: true,
+          workspace,
+          ...(syncResults ? { sync: syncResults } : {}),
+        });
+      } finally {
+        kStore.close();
+      }
+      return;
+    }
+
     if (method === "GET" && url.pathname === "/api/workflows") {
       sendJson(res, 200, { workflows: loadWorkflows(localWorkflowsPath(cwd)) });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/workflows/draft") {
+      const body = await readJsonBody(req);
+      const description =
+        typeof body.description === "string" ? body.description : "";
+      const name = typeof body.name === "string" ? body.name : undefined;
+      const requireApprovalForExternal =
+        body.requireApprovalForExternal !== false;
+      try {
+        const draft = draftWorkflowFromDescription({
+          description,
+          ...(name ? { name } : {}),
+          availableConnectors: checkConnectorStatuses(mcpPath),
+          requireApprovalForExternal,
+        });
+        sendJson(res, 200, { ok: true, draft });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/workflows/save") {
+      const body = await readJsonBody(req);
+      const id = typeof body.id === "string" ? body.id : "";
+      const definition = body.definition as WorkflowDefinition | undefined;
+      if (!id || !definition || typeof definition !== "object") {
+        sendJson(res, 400, {
+          ok: false,
+          error: "id and validated workflow definition are required",
+        });
+        return;
+      }
+      try {
+        const saved = saveWorkflowDefinition({
+          id,
+          definition,
+          workflowsDir: localWorkflowsPath(cwd),
+          overwrite: body.overwrite !== false,
+        });
+        sendJson(res, 200, { ok: true, workflow: saved });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return;
     }
 
@@ -1222,7 +1319,10 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
     }
 
     if (method === "GET" && url.pathname === "/api/connectors") {
-      sendJson(res, 200, { connectors: checkConnectorStatuses(mcpPath) });
+      sendJson(res, 200, {
+        connectors: checkConnectorStatuses(mcpPath),
+        customServers: listCustomMcpServers(mcpPath),
+      });
       return;
     }
 
@@ -1241,6 +1341,51 @@ export function createConsoleServer(options: ConsoleServerOptions = {}) {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/connectors/custom") {
+      const body = await readJsonBody(req);
+      const name = typeof body.name === "string" ? body.name : "";
+      const endpointUrl = typeof body.url === "string" ? body.url : "";
+      const apiKey = typeof body.apiKey === "string" ? body.apiKey : undefined;
+      const headerName =
+        typeof body.headerName === "string" ? body.headerName : undefined;
+      const headerPrefix =
+        typeof body.headerPrefix === "string" ? body.headerPrefix : undefined;
+      try {
+        const server = saveCustomMcpServer(
+          {
+            name,
+            url: endpointUrl,
+            ...(apiKey ? { apiKey } : {}),
+            ...(headerName ? { headerName } : {}),
+            ...(headerPrefix !== undefined ? { headerPrefix } : {}),
+          },
+          mcpPath,
+        );
+        sendJson(res, 200, { ok: true, server });
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/connectors/remove") {
+      const body = await readJsonBody(req);
+      const name = typeof body.name === "string" ? body.name : "";
+      const removed = removeMcpServer(name, mcpPath);
+      if (!removed) {
+        sendJson(res, 404, {
+          ok: false,
+          error: `MCP server "${name}" was not found.`,
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, removed: name });
       return;
     }
 

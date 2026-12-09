@@ -1466,7 +1466,16 @@ export function renderConsoleHtml(): string {
       provider: "anthropic",
       apiKey: "",
       modelId: "claude-sonnet-4-6",
+      fastModelId: "fast",
+      deepModelId: "deep",
       baseUrl: "",
+    };
+    let architectState = {
+      name: "",
+      description: "",
+      loading: false,
+      draft: null,
+      error: null,
     };
     let wizardError = "";
     let wizardConnectors = [];
@@ -1488,6 +1497,7 @@ export function renderConsoleHtml(): string {
     let cmdSelectedIdx = 0;
 
     const PROVIDER_DEFAULTS = {
+      litellm: { label: "Managed AI Gateway (LiteLLM)", model: "balanced", fastModel: "fast", deepModel: "deep", needsKey: true, supportsBaseUrl: true, isGateway: true },
       anthropic: { label: "Anthropic (Claude)", model: "claude-sonnet-4-6", needsKey: true, supportsBaseUrl: true },
       openai: { label: "OpenAI (GPT)", model: "gpt-5.5", needsKey: true, supportsBaseUrl: true },
       google: { label: "Google (Gemini)", model: "gemini-3.5-flash", needsKey: true, supportsBaseUrl: false },
@@ -1988,6 +1998,9 @@ export function renderConsoleHtml(): string {
       if (setupState.modelId) {
         wizardForm.modelId = setupState.modelId;
       }
+      if (setupState.baseUrl && !wizardForm.baseUrl) {
+        wizardForm.baseUrl = setupState.baseUrl;
+      }
       if (!setupState.configured && !wizardDismissed) {
         openSetupWizard(1);
       }
@@ -2018,12 +2031,16 @@ export function renderConsoleHtml(): string {
       const pr = document.getElementById("wiz-provider");
       const ak = document.getElementById("wiz-apikey");
       const md = document.getElementById("wiz-model");
+      const fm = document.getElementById("wiz-fastmodel");
+      const dm = document.getElementById("wiz-deepmodel");
       const bu = document.getElementById("wiz-baseurl");
       if (cn) wizardForm.companyName = cn.value;
       if (bd) wizardForm.dailyBudgetUsd = bd.value;
       if (pr) wizardForm.provider = pr.value;
       if (ak) wizardForm.apiKey = ak.value;
       if (md) wizardForm.modelId = md.value;
+      if (fm) wizardForm.fastModelId = fm.value;
+      if (dm) wizardForm.deepModelId = dm.value;
       if (bu) wizardForm.baseUrl = bu.value;
     }
 
@@ -2077,6 +2094,10 @@ export function renderConsoleHtml(): string {
         provider: wizardForm.provider,
         apiKey: wizardForm.apiKey.trim() || undefined,
         modelId: wizardForm.modelId.trim() || undefined,
+        ...(meta.isGateway ? {
+          fastModelId: wizardForm.fastModelId.trim() || "fast",
+          deepModelId: wizardForm.deepModelId.trim() || "deep",
+        } : {}),
         baseUrl: wizardForm.baseUrl.trim() || undefined,
         dailyBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : undefined,
       };
@@ -2136,13 +2157,24 @@ export function renderConsoleHtml(): string {
             <input id="wiz-apikey" type="password" value="\${esc(wizardForm.apiKey)}" placeholder="Paste your provider API key" />
           </div>\` : ""}
           <div class="field">
-            <label for="wiz-model">Default model ID</label>
+            <label for="wiz-model">\${meta.isGateway ? "Balanced / default model ID" : "Default model ID"}</label>
             <input id="wiz-model" value="\${esc(wizardForm.modelId)}" placeholder="\${esc(meta.model)}" />
           </div>
+          \${meta.isGateway ? \`
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div class="field">
+              <label for="wiz-fastmodel">Fast tier model (routing)</label>
+              <input id="wiz-fastmodel" value="\${esc(wizardForm.fastModelId)}" placeholder="fast" />
+            </div>
+            <div class="field">
+              <label for="wiz-deepmodel">Deep tier model (routing)</label>
+              <input id="wiz-deepmodel" value="\${esc(wizardForm.deepModelId)}" placeholder="deep" />
+            </div>
+          </div>\` : ""}
           \${meta.supportsBaseUrl ? \`
           <div class="field">
-            <label for="wiz-baseurl">Custom base URL (optional)</label>
-            <input id="wiz-baseurl" value="\${esc(wizardForm.baseUrl)}" placeholder="https://api.example.com/v1" />
+            <label for="wiz-baseurl">\${meta.isGateway ? "Gateway base URL (LiteLLM / OpenAI-compatible)" : "Custom base URL (optional)"}</label>
+            <input id="wiz-baseurl" value="\${esc(wizardForm.baseUrl)}" placeholder="\${meta.isGateway ? "http://localhost:4000/v1" : "https://api.example.com/v1"}" />
           </div>\` : ""}
           <div class="modal-footer">
             <button type="button" class="btn" onclick="syncWizardInputs(); openSetupWizard(1)">Back</button>
@@ -2931,7 +2963,8 @@ export function renderConsoleHtml(): string {
               <h1 class="page-title">Company brain</h1>
               <p class="page-subtitle">Search verified decisions, explore cross-tool relationships, and correct stale knowledge in one click.</p>
             </div>
-            <div class="page-actions">
+            <div class="page-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" onclick="autoIngestContext()">\${SVG_ICONS.refresh}<span>Index company context</span></button>
               <span class="badge">\${records.length} record(s)</span>
             </div>
           </div>
@@ -2980,12 +3013,16 @@ export function renderConsoleHtml(): string {
         ]);
         const oauthProviders = syncData.providers || [];
         const syncAdapters = syncData.adapters || [];
+        const allConnectors = data.connectors || [];
+        const hubConnectors = allConnectors.filter(c => c.supportsDynamicOAuth);
+        const directConnectors = allConnectors.filter(c => !c.supportsDynamicOAuth);
+        const customServers = data.customServers || [];
 
         root.innerHTML = \`
           <div class="page-header">
             <div>
               <h1 class="page-title">Connections</h1>
-              <p class="page-subtitle">Connect workspace tools with mirrored permissions and keep company knowledge synced automatically.</p>
+              <p class="page-subtitle">Connect workspace tools, universal OAuth hubs, or custom MCP servers with scoped permissions and automatic sync.</p>
             </div>
             <div class="page-actions">
               <button type="button" class="btn btn-primary" onclick="runSyncNow()">\${SVG_ICONS.refresh}<span>Sync now</span></button>
@@ -2993,6 +3030,28 @@ export function renderConsoleHtml(): string {
           </div>
 
           <div class="section-heading" style="margin-top:0;">
+            <span>Universal connector hubs (1,500+ apps via 1-click OAuth)</span>
+            <span style="font-size:12px;font-weight:400;color:var(--muted-text);">\${hubConnectors.filter(c => c.configured).length} of \${hubConnectors.length} connected</span>
+          </div>
+          <div class="grid" style="margin-bottom:18px;">
+            \${hubConnectors.map(c => \`
+              <div class="panel panel-pad" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                    <span class="badge info">Universal Hub</span>
+                    <span class="badge \${c.configured ? "ok" : "muted"}">\${c.configured ? "Connected" : "Ready to connect"}</span>
+                  </div>
+                  <div style="font-size:13.5px;font-weight:600;margin-bottom:4px;">\${esc(c.name)}</div>
+                  <p style="font-size:12.5px;color:var(--muted-text);margin:0 0 8px;">\${esc(c.description)}</p>
+                  <div style="font-size:11.5px;color:var(--muted-text);">\${esc(c.setupHint)}</div>
+                </div>
+                <div>
+                  <button type="button" class="btn btn-sm btn-primary" onclick="configureConnector('\${esc(c.id)}')">\${c.configured ? "Update hub key" : "Connect hub"}</button>
+                </div>
+              </div>\`).join("")}
+          </div>
+
+          <div class="section-heading">
             <span>1-click OAuth &amp; background sync</span>
             <span style="font-size:12px;font-weight:400;color:var(--muted-text);">\${oauthProviders.filter(p => p.connected).length} of \${oauthProviders.length} connected</span>
           </div>
@@ -3035,10 +3094,10 @@ export function renderConsoleHtml(): string {
           </div>
 
           <div class="section-heading">
-            <span>Business tool connectors (MCP)</span>
+            <span>Direct business tool connectors (MCP)</span>
           </div>
           <div class="grid">
-            \${(data.connectors || []).map(c => \`
+            \${directConnectors.map(c => \`
               <div class="panel panel-pad" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
                 <div>
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -3051,6 +3110,49 @@ export function renderConsoleHtml(): string {
                 </div>
                 \${c.fields.length > 0 ? '<div><button type="button" class="btn btn-sm btn-primary" onclick="configureConnector(\\'' + esc(c.id) + '\\')">Configure</button></div>' : ""}
               </div>\`).join("")}
+          </div>
+
+          <div class="section-heading">
+            <span>Custom remote MCP server</span>
+          </div>
+          <div class="panel panel-pad">
+            <p class="panel-desc" style="margin-top:0;margin-bottom:12px;">Plug in any external remote MCP endpoint (streamable HTTP) without touching config files or a terminal.</p>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+              <div class="field" style="margin-bottom:0;">
+                <label for="custom-mcp-name">Server slug</label>
+                <input id="custom-mcp-name" placeholder="acme-crm" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="custom-mcp-url">Remote MCP URL</label>
+                <input id="custom-mcp-url" placeholder="https://mcp.example.com/mcp" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="custom-mcp-key">API key / bearer token (optional)</label>
+                <input id="custom-mcp-key" type="password" placeholder="Optional secret" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="custom-mcp-header">Auth header (optional)</label>
+                <input id="custom-mcp-header" placeholder="authorization" value="authorization" />
+              </div>
+            </div>
+            <div style="margin-top:12px;display:flex;align-items:center;gap:8px;">
+              <button type="button" class="btn btn-sm btn-primary" onclick="saveCustomMcp()">\${SVG_ICONS.plus}<span>Connect MCP server</span></button>
+            </div>
+            \${customServers.length > 0 ? \`
+              <div class="row-list" style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
+                \${customServers.map(s => \`
+                  <div class="row-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px;">
+                        <span>\${esc(s.name)}</span>
+                        <span class="badge ok">\${esc(s.type)}</span>
+                        \${s.hasAuthHeaders ? '<span class="badge muted">Authenticated</span>' : ""}
+                      </div>
+                      <div style="font-size:12px;color:var(--muted-text);margin-top:2px;">\${esc(s.url || s.command || "")}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-warn" onclick="removeCustomMcp('\${esc(s.name)}')">Remove</button>
+                  </div>\`).join("")}
+              </div>\` : ""}
           </div>\`;
       } else if (currentTab === "workflows") {
         const [{ data: wfData }, { data: artData }] = await Promise.all([
@@ -3059,13 +3161,61 @@ export function renderConsoleHtml(): string {
         ]);
         const workflows = wfData.workflows || [];
         const artifacts = artData.artifacts || [];
+        const draft = architectState.draft;
 
         root.innerHTML = \`
           <div class="page-header">
             <div>
               <h1 class="page-title">Playbooks</h1>
-              <p class="page-subtitle">Run repeatable executive workflows and review durable reports generated by Hooman.</p>
+              <p class="page-subtitle">Build automations from plain English, run repeatable workflows, and review durable reports.</p>
             </div>
+          </div>
+
+          <div class="panel panel-pad">
+            <div class="panel-header" style="padding:0 0 10px;border-bottom:none;">
+              <div>
+                <h2 class="panel-title">Build a playbook from plain English</h2>
+                <p class="panel-desc">Describe any workflow across finance, ops, support, HR, engineering, or growth — Hooman checks required connectors, adds approval gates before external writes, and generates a dry-run preview.</p>
+              </div>
+            </div>
+            <div class="field">
+              <label for="wf-arch-name">Playbook name (optional)</label>
+              <input id="wf-arch-name" value="\${esc(architectState.name)}" placeholder="Monday overdue invoice chase" oninput="architectState.name=this.value" />
+            </div>
+            <div class="field">
+              <label for="wf-arch-desc">What should this automation do?</label>
+              <textarea id="wf-arch-desc" rows="3" placeholder="Example: Every Monday at 8am, pull overdue invoices from Xero, enrich contacts via Composio, and draft chase emails in Gmail for my approval." oninput="architectState.description=this.value">\${esc(architectState.description)}</textarea>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" onclick="draftPlaybook()" \${architectState.loading ? "disabled" : ""}>\${architectState.loading ? "Generating preview..." : "Preview & dry-run"}</button>
+              \${draft ? '<button type="button" class="btn btn-sm" onclick="saveDraftPlaybook()">Save &amp; enable playbook</button>' : ""}
+            </div>
+            \${architectState.error ? '<div class="notice error" style="margin-top:10px;">' + esc(architectState.error) + "</div>" : ""}
+            \${draft ? \`
+              <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+                  <strong style="font-size:13px;">\${esc(draft.name)}</strong>
+                  <span class="badge muted">id: \${esc(draft.id)}</span>
+                  \${draft.scheduleLabel ? '<span class="badge info">' + esc(draft.scheduleLabel) + "</span>" : ""}
+                  <span class="badge \${draft.requiresApproval ? "warn" : "ok"}">\${draft.requiresApproval ? "Human approval gate included" : "Read-only safe"}</span>
+                </div>
+                \${draft.connectors && draft.connectors.length > 0 ? \`
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+                    <span style="font-size:12px;color:var(--muted-text);">Connectors:</span>
+                    \${draft.connectors.map(c => \`<span class="badge \${c.configured ? "ok" : "err"}">\${esc(c.appLabel)}: \${c.configured ? "Connected (" + esc(c.configuredVia) + ")" : "Missing"}</span>\`).join("")}
+                    \${draft.missingConnectors && draft.missingConnectors.length > 0 ? '<button type="button" class="btn btn-sm" onclick="switchTab(\\'connectors\\')">Connect missing tools</button>' : ""}
+                  </div>\` : ""}
+                <div class="row-list" style="border:1px solid var(--border);border-radius:6px;">
+                  \${(draft.dryRunPreview || []).map((st, idx) => \`
+                    <div class="row-item" style="padding:8px 10px;">
+                      <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;">
+                        <span>\${idx + 1}. \${esc(st.title)}</span>
+                        <span class="badge \${st.risk === "external-write" ? "err" : st.risk === "approval-gate" ? "warn" : "muted"}">\${esc(formatStatusLabel(st.risk))}</span>
+                      </div>
+                      <div style="font-size:12px;color:var(--muted-text);margin-top:2px;">\${esc(st.summary)}</div>
+                    </div>\`).join("")}
+                </div>
+              </div>\` : ""}
           </div>
 
           <div class="panel">
@@ -3465,23 +3615,136 @@ export function renderConsoleHtml(): string {
       if (!conn) return;
       const env = {};
       for (const field of conn.fields) {
-        const val = prompt("Enter " + field.label + " (" + field.key + "):");
+        const suffix = field.optional ? " — optional, leave blank for default" : "";
+        const val = prompt("Enter " + field.label + " (" + field.key + suffix + "):");
         if (val === null) return;
         if (val.trim()) env[field.key] = val.trim();
       }
-      const { ok } = await api("/api/connectors/configure", {
+      const { ok, data: res } = await api("/api/connectors/configure", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id, env }),
       });
-      if (ok) {
-        showNotice("Saved connector " + conn.name + ".", "success");
+      if (!ok) {
+        showNotice(res?.error || "Could not save connector.", "error");
+        return;
       }
+      showNotice("Saved connector " + conn.name + ".", "success");
       if (inWizard) {
         await refreshWizardConnectors();
       } else {
         render(false);
       }
+    }
+
+    async function saveCustomMcp() {
+      const name = (document.getElementById("custom-mcp-name")?.value || "").trim();
+      const url = (document.getElementById("custom-mcp-url")?.value || "").trim();
+      const apiKey = (document.getElementById("custom-mcp-key")?.value || "").trim();
+      const headerName = (document.getElementById("custom-mcp-header")?.value || "").trim();
+      const { ok, data } = await api("/api/connectors/custom", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name,
+          url,
+          ...(apiKey ? { apiKey } : {}),
+          ...(headerName ? { headerName } : {}),
+        }),
+      });
+      if (!ok || !data.ok) {
+        showNotice(data?.error || "Could not connect custom MCP server.", "error");
+        return;
+      }
+      showNotice("Connected custom MCP server " + data.server.name + ".", "success");
+      render(false);
+    }
+
+    async function removeCustomMcp(name) {
+      const { ok, data } = await api("/api/connectors/remove", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      if (!ok || !data.ok) {
+        showNotice(data?.error || "Could not remove MCP server.", "error");
+        return;
+      }
+      showNotice("Removed MCP server " + name + ".", "info");
+      render(false);
+    }
+
+    async function autoIngestContext() {
+      showNotice("Indexing workspace docs and config into company brain...", "info");
+      const { ok, data } = await api("/api/knowledge/auto-ingest", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ includeSync: true }),
+      });
+      if (!ok || !data.ok) {
+        showNotice(data?.error || "Context indexing failed.", "error");
+        return;
+      }
+      const ws = data.workspace || {};
+      showNotice(
+        "Indexed " + Number(ws.filesScanned || 0) + " workspace file(s) (" + Number(ws.recordsUpserted || 0) + " records).",
+        "success",
+      );
+      render(false);
+    }
+
+    async function draftPlaybook() {
+      const nameInput = document.getElementById("wf-arch-name");
+      const descInput = document.getElementById("wf-arch-desc");
+      if (nameInput) architectState.name = nameInput.value;
+      if (descInput) architectState.description = descInput.value;
+      architectState.loading = true;
+      architectState.error = null;
+      render(false);
+      try {
+        const { ok, data } = await api("/api/workflows/draft", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            name: architectState.name,
+            description: architectState.description,
+          }),
+        });
+        if (!ok || !data.ok) {
+          architectState.error = data?.error || "Could not generate playbook draft.";
+          architectState.draft = null;
+        } else {
+          architectState.draft = data.draft;
+          architectState.error = null;
+        }
+      } catch (err) {
+        architectState.error = err?.message || "Could not generate playbook draft.";
+        architectState.draft = null;
+      } finally {
+        architectState.loading = false;
+        render(false);
+      }
+    }
+
+    async function saveDraftPlaybook() {
+      if (!architectState.draft) return;
+      const { ok, data } = await api("/api/workflows/save", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: architectState.draft.id,
+          definition: architectState.draft.definition,
+        }),
+      });
+      if (!ok || !data.ok) {
+        showNotice(data?.error || "Could not save playbook.", "error");
+        return;
+      }
+      showNotice("Saved playbook " + architectState.draft.name + " to .hooman/workflows/.", "success");
+      architectState.draft = null;
+      architectState.name = "";
+      architectState.description = "";
+      render(false);
     }
 
     async function startOAuthConnect(providerId) {

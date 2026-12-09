@@ -109,6 +109,8 @@ export function requiredRoleForRequest(
   if (upperMethod === "POST") {
     if (
       pathname === "/api/connectors/configure" ||
+      pathname === "/api/connectors/custom" ||
+      pathname === "/api/connectors/remove" ||
       pathname === "/api/setup/save" ||
       pathname === "/api/sync/oauth/start"
     ) {
@@ -122,10 +124,13 @@ export function requiredRoleForRequest(
     }
     if (
       pathname === "/api/workflows/run" ||
+      pathname === "/api/workflows/draft" ||
+      pathname === "/api/workflows/save" ||
       pathname === "/api/chief-of-staff/morning-brief" ||
       pathname === "/api/chief-of-staff/meeting-writeback" ||
       pathname === "/api/chief-of-staff/deliver" ||
       pathname === "/api/knowledge/flag" ||
+      pathname === "/api/knowledge/auto-ingest" ||
       pathname === "/api/sync/run" ||
       pathname === "/api/automations/compound-queue" ||
       pathname === "/api/jobs" ||

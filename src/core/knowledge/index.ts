@@ -58,3 +58,10 @@ export {
   setEmbeddingProvider,
   type EmbeddingProvider,
 } from "./embeddings.js";
+export {
+  redactSensitiveText,
+  autoIngestWorkspaceContext,
+  type AutoIngestOptions,
+  type AutoIngestCategoryCounts,
+  type AutoIngestResult,
+} from "./auto-ingest.js";

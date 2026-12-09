@@ -29,6 +29,13 @@ export type CockpitSetupStatus = {
   modelId?: string;
   orgName?: string;
   dailyBudgetUsd?: number;
+  isManagedGateway?: boolean;
+  baseUrl?: string;
+  routing?: {
+    fast?: string;
+    balanced?: string;
+    deep?: string;
+  };
 };
 
 export type SaveCockpitSetupInput = {
@@ -38,6 +45,8 @@ export type SaveCockpitSetupInput = {
   provider: string;
   apiKey?: string;
   modelId?: string;
+  fastModelId?: string;
+  deepModelId?: string;
   baseUrl?: string;
   dailyBudgetUsd?: number;
 };
@@ -107,6 +116,7 @@ type RawConfig = Record<string, unknown> & {
   name?: unknown;
   providers?: unknown;
   llms?: unknown;
+  routing?: unknown;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -182,6 +192,9 @@ function inspectConfigModel(configPath: string): {
   hasModel: boolean;
   provider?: string;
   modelId?: string;
+  isManagedGateway?: boolean;
+  baseUrl?: string;
+  routing?: { fast?: string; balanced?: string; deep?: string };
 } {
   const raw = readJsonFile(configPath) as RawConfig | null;
   if (!raw) {
@@ -230,6 +243,15 @@ function inspectConfigModel(configPath: string): {
     ? matchedProvider.options
     : {};
 
+  const baseUrl =
+    typeof providerOptions.baseURL === "string" && providerOptions.baseURL.trim()
+      ? providerOptions.baseURL.trim()
+      : undefined;
+  const isLiteLlmPreset = matchedProvider?.name === "LiteLLM Gateway";
+  const isManagedGateway =
+    isLiteLlmPreset ||
+    (providerId === LlmProvider.OpenRouter && Boolean(baseUrl));
+
   let hasModel = true;
   if (
     VALID_PROVIDERS.has(providerId) &&
@@ -238,19 +260,35 @@ function inspectConfigModel(configPath: string): {
     const hasApiKey =
       typeof providerOptions.apiKey === "string" &&
       providerOptions.apiKey.trim().length > 0;
-    const hasBaseUrl =
-      typeof providerOptions.baseURL === "string" &&
-      providerOptions.baseURL.trim().length > 0;
+    const hasBaseUrl = Boolean(baseUrl);
     hasModel =
       hasApiKey ||
       hasBaseUrl ||
       hasEnvCredentials(providerId as PrefetchProviderId);
   }
 
+  const rawRouting = isRecord(raw.routing) ? raw.routing : undefined;
+  const routing = rawRouting
+    ? {
+        ...(typeof rawRouting.fast === "string" && rawRouting.fast.trim()
+          ? { fast: rawRouting.fast.trim() }
+          : {}),
+        ...(typeof rawRouting.balanced === "string" && rawRouting.balanced.trim()
+          ? { balanced: rawRouting.balanced.trim() }
+          : {}),
+        ...(typeof rawRouting.deep === "string" && rawRouting.deep.trim()
+          ? { deep: rawRouting.deep.trim() }
+          : {}),
+      }
+    : undefined;
+
   return {
     hasModel,
-    provider: providerId,
+    provider: isLiteLlmPreset ? "litellm" : providerId,
     modelId,
+    ...(isManagedGateway ? { isManagedGateway: true } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(routing && Object.keys(routing).length > 0 ? { routing } : {}),
   };
 }
 
@@ -277,6 +315,9 @@ export function getCockpitSetupStatus(
     hasModel: modelInfo.hasModel,
     ...(modelInfo.provider ? { provider: modelInfo.provider } : {}),
     ...(modelInfo.modelId ? { modelId: modelInfo.modelId } : {}),
+    ...(modelInfo.isManagedGateway ? { isManagedGateway: true } : {}),
+    ...(modelInfo.baseUrl ? { baseUrl: modelInfo.baseUrl } : {}),
+    ...(modelInfo.routing ? { routing: modelInfo.routing } : {}),
     ...(orgMeta.orgName ? { orgName: orgMeta.orgName } : {}),
     ...(orgMeta.dailyBudgetUsd !== undefined
       ? { dailyBudgetUsd: orgMeta.dailyBudgetUsd }
@@ -402,15 +443,25 @@ export function saveCockpitSetup(
   }
 
   const normalizedProvider = input.provider.trim().toLowerCase();
-  if (!VALID_PROVIDERS.has(normalizedProvider)) {
+  const isLiteLlmPreset = normalizedProvider === "litellm";
+  if (!isLiteLlmPreset && !VALID_PROVIDERS.has(normalizedProvider)) {
     throw new Error(`Unsupported provider "${input.provider}".`);
   }
-  const providerId = normalizedProvider as PrefetchProviderId;
+  const providerId: PrefetchProviderId = isLiteLlmPreset
+    ? LlmProvider.OpenRouter
+    : (normalizedProvider as PrefetchProviderId);
 
   const trimmedApiKey = input.apiKey?.trim() || undefined;
-  const trimmedBaseUrl = input.baseUrl?.trim() || undefined;
+  const trimmedBaseUrl =
+    input.baseUrl?.trim() ||
+    (isLiteLlmPreset ? "http://localhost:4000/v1" : undefined);
   const resolvedModelId =
-    input.modelId?.trim() || DEFAULT_PREFETCH_MODEL_BY_PROVIDER[providerId];
+    input.modelId?.trim() ||
+    (isLiteLlmPreset ? "balanced" : DEFAULT_PREFETCH_MODEL_BY_PROVIDER[providerId]);
+  const fastModelId =
+    input.fastModelId?.trim() || (isLiteLlmPreset ? "fast" : undefined);
+  const deepModelId =
+    input.deepModelId?.trim() || (isLiteLlmPreset ? "deep" : undefined);
 
   let resolvedDailyBudget: number | undefined;
   if (input.dailyBudgetUsd !== undefined) {
@@ -443,10 +494,16 @@ export function saveCockpitSetup(
     ? nextConfig.llms.filter(isRecord).map((l) => ({ ...l }))
     : [];
 
-  const displayName = ONBOARDING_PROVIDER_LABELS[providerId] ?? providerId;
-  const existingProviderIndex = providers.findIndex(
-    (p) => p.provider === providerId || p.name === displayName,
-  );
+  const displayName = isLiteLlmPreset
+    ? "LiteLLM Gateway"
+    : (ONBOARDING_PROVIDER_LABELS[providerId] ?? providerId);
+  const existingProviderIndex = isLiteLlmPreset
+    ? providers.findIndex((p) => p.name === "LiteLLM Gateway")
+    : providers.findIndex(
+        (p) =>
+          (p.provider === providerId || p.name === displayName) &&
+          p.name !== "LiteLLM Gateway",
+      );
   const existingProvider =
     existingProviderIndex >= 0 ? providers[existingProviderIndex] : undefined;
   const existingProviderOptions = isRecord(existingProvider?.options)
@@ -507,37 +564,41 @@ export function saveCockpitSetup(
     providers.push(updatedProviderEntry);
   }
 
-  // Mark all existing LLMs as non-default, then update or append the selected model.
+  // Mark all existing LLMs as non-default, then update or append the selected model(s).
   const nextLlms: Record<string, unknown>[] = llms.map((entry) => ({
     ...entry,
     default: false,
   }));
-  const existingLlmIndex = nextLlms.findIndex((entry) => {
-    const opts = isRecord(entry.options) ? entry.options : null;
-    return entry.provider === providerName && opts?.model === resolvedModelId;
-  });
 
-  if (existingLlmIndex >= 0) {
-    const existingLlm = nextLlms[existingLlmIndex]!;
-    nextLlms[existingLlmIndex] = {
-      ...existingLlm,
-      default: true,
-    };
-  } else {
+  function upsertModelEntry(targetModelId: string, setDefault: boolean): string {
+    const idx = nextLlms.findIndex((entry) => {
+      const opts = isRecord(entry.options) ? entry.options : null;
+      return entry.provider === providerName && opts?.model === targetModelId;
+    });
+    if (idx >= 0) {
+      const existingEntry = nextLlms[idx]!;
+      nextLlms[idx] = {
+        ...existingEntry,
+        default: setDefault,
+      };
+      return typeof existingEntry.name === "string" && existingEntry.name.trim()
+        ? existingEntry.name
+        : `${providerName} (${targetModelId})`;
+    }
     const existingNames = new Set<string>(
       nextLlms
         .map((l) => (typeof l.name === "string" ? l.name : ""))
         .filter(Boolean),
     );
     const llmName = uniqueLlmName(
-      `${providerName} (${resolvedModelId})`,
+      `${providerName} (${targetModelId})`,
       existingNames,
     );
     const llmOptions: Record<string, unknown> = {
-      model: resolvedModelId,
+      model: targetModelId,
     };
     if (providerId === LlmProvider.LlamaCpp || providerId === LlmProvider.Mlx) {
-      llmOptions.context = resolvedModelId.toLowerCase().includes("qwen")
+      llmOptions.context = targetModelId.toLowerCase().includes("qwen")
         ? 262144
         : 131072;
     }
@@ -545,9 +606,34 @@ export function saveCockpitSetup(
       name: llmName,
       provider: providerName,
       options: llmOptions,
-      metadata: { name: resolvedModelId },
-      default: true,
+      metadata: { name: targetModelId },
+      default: setDefault,
     });
+    return llmName;
+  }
+
+  const balancedLlmName = upsertModelEntry(resolvedModelId, true);
+  const fastLlmName =
+    fastModelId && fastModelId !== resolvedModelId
+      ? upsertModelEntry(fastModelId, false)
+      : fastModelId
+        ? balancedLlmName
+        : undefined;
+  const deepLlmName =
+    deepModelId && deepModelId !== resolvedModelId
+      ? upsertModelEntry(deepModelId, false)
+      : deepModelId
+        ? balancedLlmName
+        : undefined;
+
+  if (fastLlmName || deepLlmName || isLiteLlmPreset) {
+    const prevRouting = isRecord(nextConfig.routing) ? nextConfig.routing : {};
+    nextConfig.routing = {
+      ...prevRouting,
+      balanced: balancedLlmName,
+      ...(fastLlmName ? { fast: fastLlmName, extraction: fastLlmName } : {}),
+      ...(deepLlmName ? { deep: deepLlmName } : {}),
+    };
   }
 
   nextConfig.providers = providers;

@@ -11,3 +11,14 @@ export {
   type WorkflowRunResult,
   type WorkflowExecutorDeps,
 } from "./runner.js";
+export {
+  draftWorkflowFromDescription,
+  saveWorkflowDefinition,
+  type WorkflowConnectorRequirement,
+  type WorkflowDryRunRisk,
+  type WorkflowDryRunStep,
+  type WorkflowDraftResult,
+  type DraftWorkflowInput,
+  type SaveWorkflowInput,
+  type SaveWorkflowResult,
+} from "./architect.js";
