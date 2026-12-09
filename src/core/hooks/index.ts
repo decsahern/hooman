@@ -25,3 +25,23 @@ export {
   type HoomanHooksInterventionOptions,
 } from "./intervention.js";
 export { createHooksPlugin, type CreateHooksPluginOptions } from "./plugin.js";
+export {
+  HOOMAN_MANAGED_HOOK_MARKER,
+  SUPPORTED_GIT_HOOKS,
+  resolveGitRepoDirs,
+  installGitHooks,
+  getGitHooksStatus,
+  scanStagedDiffForSecrets,
+  runPrePushChecks,
+  type GitHookName,
+  type GitRepoDirs,
+  type InstallGitHooksOptions,
+  type GitHookInstallAction,
+  type GitHookInstallEntry,
+  type InstallGitHooksResult,
+  type GitHookStatusEntry,
+  type GitHooksStatusResult,
+  type StagedSecretFinding,
+  type StagedSecretScanResult,
+  type PrePushCheckResult,
+} from "./git-hooks.js";

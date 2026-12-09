@@ -36,3 +36,10 @@ export {
   resolveDailyBudgetUsd,
   type GovernancePluginOptions,
 } from "./plugin.js";
+export {
+  normalizeCompoundReason,
+  generateAutoCompoundProposals,
+  type CompoundProposalRisk,
+  type CompoundProposal,
+  type GenerateAutoCompoundProposalsOptions,
+} from "./auto-compound.js";
