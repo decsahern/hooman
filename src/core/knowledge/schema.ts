@@ -46,6 +46,35 @@ export const KNOWLEDGE_EVENT_TYPES = [
 ] as const;
 export type KnowledgeEventType = (typeof KNOWLEDGE_EVENT_TYPES)[number];
 
+export const RECORD_VISIBILITIES = ["org", "role", "restricted"] as const;
+export type RecordVisibility = (typeof RECORD_VISIBILITIES)[number];
+
+export const RecordAclSchema = z.object({
+  visibility: z.enum(RECORD_VISIBILITIES).optional(),
+  allowedRoles: z.array(z.string().trim().min(1)).optional(),
+  allowedActors: z.array(z.string().trim().min(1)).optional(),
+  sourceAcl: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type RecordAcl = {
+  visibility?: RecordVisibility;
+  allowedRoles?: string[];
+  allowedActors?: string[];
+  sourceAcl?: Record<string, unknown>;
+};
+
+export const KnowledgeViewerContextSchema = z.object({
+  actor: z.string().trim().min(1).optional(),
+  role: z.string().trim().min(1).optional(),
+  isAdmin: z.boolean().optional(),
+});
+
+export type KnowledgeViewerContext = {
+  actor?: string;
+  role?: string;
+  isAdmin?: boolean;
+};
+
 export const KnowledgeRecordInputSchema = z.object({
   id: z.string().trim().min(1).optional(),
   scope: z.enum(KNOWLEDGE_SCOPES).default("project"),
@@ -61,9 +90,14 @@ export const KnowledgeRecordInputSchema = z.object({
   actor: z.string().trim().min(1).default("system"),
   tags: z.array(z.string().trim().min(1)).default([]),
   embedding: z.array(z.number()).optional(),
+  visibility: z.enum(RECORD_VISIBILITIES).optional(),
+  allowedRoles: z.array(z.string().trim().min(1)).optional(),
+  allowedActors: z.array(z.string().trim().min(1)).optional(),
+  sourceAcl: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type KnowledgeRecordInput = z.input<typeof KnowledgeRecordInputSchema>;
+export type UpsertRecordInput = KnowledgeRecordInput;
 
 export type KnowledgeRecord = {
   id: string;
@@ -80,6 +114,10 @@ export type KnowledgeRecord = {
   source: string;
   tags: string[];
   embedding?: number[];
+  visibility?: RecordVisibility;
+  allowedRoles?: string[];
+  allowedActors?: string[];
+  sourceAcl?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
   verifiedAt?: string;

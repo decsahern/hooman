@@ -5,6 +5,9 @@ import {
   KNOWLEDGE_AUTHORITIES,
   KNOWLEDGE_ENTITY_TYPES,
   KNOWLEDGE_SCOPES,
+  KnowledgeViewerContextSchema,
+  RECORD_VISIBILITIES,
+  type KnowledgeViewerContext,
 } from "./schema.js";
 import { KnowledgeStore } from "./store.js";
 
@@ -12,7 +15,10 @@ export const KNOWLEDGE_SEARCH_TOOL_NAME = "knowledge_search";
 export const KNOWLEDGE_UPSERT_TOOL_NAME = "knowledge_upsert";
 export const KNOWLEDGE_CORRECT_TOOL_NAME = "knowledge_correct";
 
-export function createKnowledgeTools(options?: { dbPath?: string }): Tool[] {
+export function createKnowledgeTools(options?: {
+  dbPath?: string;
+  viewer?: KnowledgeViewerContext;
+}): Tool[] {
   const resolveStore = () =>
     new KnowledgeStore(options?.dbPath ?? knowledgeDbPath("project"));
 
@@ -26,11 +32,17 @@ export function createKnowledgeTools(options?: { dbPath?: string }): Tool[] {
         types: z.array(z.enum(KNOWLEDGE_ENTITY_TYPES)).optional(),
         entityScope: z.string().trim().min(1).optional(),
         limit: z.number().int().min(1).max(25).optional(),
+        viewer: KnowledgeViewerContextSchema.optional(),
       }),
-      callback: ({ query, types, entityScope, limit }) => {
+      callback: ({ query, types, entityScope, limit, viewer }) => {
         const store = resolveStore();
         try {
-          const result = store.search(query, { types, entityScope, limit });
+          const result = store.search(query, {
+            types,
+            entityScope,
+            limit,
+            viewer: options?.viewer ?? viewer,
+          });
           return JSON.stringify(result, null, 2);
         } finally {
           store.close();
@@ -40,7 +52,7 @@ export function createKnowledgeTools(options?: { dbPath?: string }): Tool[] {
     tool({
       name: KNOWLEDGE_UPSERT_TOOL_NAME,
       description:
-        "Save or update a structured knowledge entity or authority-weighted decision (with optional supersedesId) and append to its audit timeline.",
+        "Save or update a structured knowledge entity or authority-weighted decision (with optional supersedesId and ACL visibility) and append to its audit timeline.",
       inputSchema: z.object({
         scope: z.enum(KNOWLEDGE_SCOPES).optional(),
         type: z.enum(KNOWLEDGE_ENTITY_TYPES),
@@ -52,6 +64,10 @@ export function createKnowledgeTools(options?: { dbPath?: string }): Tool[] {
         entityScope: z.string().trim().min(1).optional(),
         source: z.string().trim().min(1).optional(),
         tags: z.array(z.string().trim().min(1)).optional(),
+        visibility: z.enum(RECORD_VISIBILITIES).optional(),
+        allowedRoles: z.array(z.string().trim().min(1)).optional(),
+        allowedActors: z.array(z.string().trim().min(1)).optional(),
+        sourceAcl: z.record(z.string(), z.unknown()).optional(),
       }),
       callback: (input) => {
         const store = resolveStore();
