@@ -251,15 +251,118 @@ describe("deterministic lifecycle hooks, git guards & hardened organization pack
     writeFileSync(join(wtDir, ".git"), `gitdir: ${wtGit}\n`);
     expect(resolveGitRepoDirs(wtDir)?.hooksDir).toBe(join(commonGit, "hooks"));
 
-    // Staged secret scanner
+    // Staged secret scanner (including with user diff.mnemonicprefix = true)
+    execFileSync("git", ["config", "diff.mnemonicprefix", "true"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
     const fakeAws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
     writeFileSync(join(repoDir, "cfg.ts"), `export const k = "${fakeAws}";\n`);
     execFileSync("git", ["add", "cfg.ts"], { cwd: repoDir, stdio: "pipe" });
     const scan = scanStagedDiffForSecrets(repoDir);
     expect(scan.ok).toBe(false);
+    expect(scan.scannedFiles).toBe(1);
+    expect(scan.findings[0]?.file).toBe("cfg.ts");
     expect(scan.findings[0]?.name).toBe("AWS Access Key");
     expect(scan.findings[0]?.redactedSample).not.toContain(fakeAws);
   });
+
+  it("executes installed pre-commit and pre-push Git hooks end-to-end via real git commit & git push (with spaces in path, custom policy secret patterns, and user Stop hooks)", () => {
+    const rootWithSpace = makeTempDir("hooman real hook ");
+    const repoDir = join(rootWithSpace, "client repo");
+    const bareRemote = join(rootWithSpace, "remote.git");
+    const hoomanHome = join(rootWithSpace, "hooman home");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(bareRemote, { recursive: true });
+    mkdirSync(hoomanHome, { recursive: true });
+
+    execFileSync("git", ["init", "--bare"], { cwd: bareRemote, stdio: "pipe" });
+    initGitRepo(repoDir);
+    execFileSync("git", ["config", "diff.mnemonicprefix", "true"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["remote", "add", "origin", bareRemote], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+
+    // Configure a custom enterprise secret pattern in .hooman/policy.json
+    mkdirSync(join(repoDir, ".hooman"), { recursive: true });
+    writeFileSync(
+      join(repoDir, ".hooman", "policy.json"),
+      JSON.stringify({
+        secretScan: {
+          enabled: true,
+          customPatterns: [
+            { name: "Corp Token", pattern: "CORP_LIVE_[0-9]{8}" },
+          ],
+        },
+      }),
+    );
+
+    installGitHooks({ cwd: repoDir });
+
+    const gitEnv = {
+      ...process.env,
+      HOOMAN_HOME: hoomanHome,
+    };
+
+    // 1. Staged custom secret MUST block `git commit` (even without `hooman` on PATH!)
+    writeFileSync(join(repoDir, "app.ts"), 'const t = "CORP_LIVE_87654321";\n');
+    execFileSync("git", ["add", "app.ts"], {
+      cwd: repoDir,
+      env: gitEnv,
+      stdio: "pipe",
+    });
+    expect(() =>
+      execFileSync("git", ["commit", "-m", "leak custom secret"], {
+        cwd: repoDir,
+        env: gitEnv,
+        stdio: "pipe",
+      }),
+    ).toThrow();
+
+    // 2. Clean file commits cleanly through the installed pre-commit hook
+    writeFileSync(join(repoDir, "app.ts"), 'export const ok = "safe";\n');
+    execFileSync("git", ["add", "app.ts"], {
+      cwd: repoDir,
+      env: gitEnv,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["commit", "-m", "clean commit"], {
+      cwd: repoDir,
+      env: gitEnv,
+      stdio: "pipe",
+    });
+
+    // 3. User-level `~/.hooman/hooks.json` Stop hook blocks `git push` on failure, then allows push when passing
+    writeFileSync(
+      join(hoomanHome, "hooks.json"),
+      JSON.stringify({
+        Stop: [{ id: "fail-gate", command: 'node -e "process.exit(1)"' }],
+      }),
+    );
+    expect(() =>
+      execFileSync("git", ["push", "origin", "HEAD"], {
+        cwd: repoDir,
+        env: gitEnv,
+        stdio: "pipe",
+      }),
+    ).toThrow();
+
+    writeFileSync(
+      join(hoomanHome, "hooks.json"),
+      JSON.stringify({
+        Stop: [{ id: "pass-gate", command: 'node -e "process.exit(0)"' }],
+      }),
+    );
+    execFileSync("git", ["push", "origin", "HEAD"], {
+      cwd: repoDir,
+      env: gitEnv,
+      stdio: "pipe",
+    });
+  }, 30_000);
 
   it("blocks ../ path traversal, root '.', and symlinks in pack manifests without touching target workspace", () => {
     const dir = makeTempDir("hooman-pack-traversal-");
@@ -428,6 +531,82 @@ describe("deterministic lifecycle hooks, git guards & hardened organization pack
     expect(verifyInstalledPacks(target)).toEqual([
       { name: "org-standard", ok: true },
     ]);
+
+    // Merged install MUST report up_to_date immediately (comparing sourceDigest, not merged file digest)!
+    expect(
+      checkPackFreshness({ cwd: target }).find((p) => p.id === "org-standard")
+        ?.status,
+    ).toBe("up_to_date");
+
+    // Bumping org-standard to 1.1.0 MUST NOT silently wipe pre-existing local policy rules if autoSync runs without merge/overwrite!
+    writeFileSync(
+      join(packSrc, "hooman-pack.json"),
+      JSON.stringify({
+        name: "org-standard",
+        version: "1.1.0",
+        skillsDir: "skills",
+        policyFile: "policy.json",
+        hooksFile: "hooks.json",
+      }),
+    );
+    expect(
+      checkPackFreshness({ cwd: target }).find((p) => p.id === "org-standard")
+        ?.status,
+    ).toBe("update_available");
+
+    const blockedSync = autoSyncInstalledPacks({ cwd: target, apply: true });
+    expect(blockedSync.failed.map((f) => f.id)).toContain("org-standard");
+    const policyStillIntact = JSON.parse(
+      readFileSync(join(target, ".hooman", "policy.json"), "utf8"),
+    ) as { deny?: unknown[]; requireApproval?: unknown[] };
+    expect(policyStillIntact.deny).toHaveLength(1);
+
+    // Passing merge: true upgrades org-standard to 1.1.0 while preserving local deny rule!
+    const mergedSync = autoSyncInstalledPacks({
+      cwd: target,
+      apply: true,
+      merge: true,
+    });
+    expect(mergedSync.updated.map((u) => `${u.id}@${u.newVersion}`)).toContain(
+      "org-standard@1.1.0",
+    );
+    const policyAfterMergedUpgrade = JSON.parse(
+      readFileSync(join(target, ".hooman", "policy.json"), "utf8"),
+    ) as { deny?: unknown[]; requireApproval?: unknown[] };
+    expect(policyAfterMergedUpgrade.deny).toHaveLength(1);
+    expect(policyAfterMergedUpgrade.requireApproval).toHaveLength(1);
+
+    // Rejects database URL credentials in mcpTemplate too
+    const leakyPack = join(dir, "leaky-mcp-pack");
+    mkdirSync(leakyPack, { recursive: true });
+    writeFileSync(
+      join(leakyPack, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          db: {
+            command: "npx",
+            env: {
+              DATABASE_URL: [
+                "postgres://",
+                "admin:supersecret",
+                "@db.acme.io:5432/prod",
+              ].join(""),
+            },
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(leakyPack, "hooman-pack.json"),
+      JSON.stringify({
+        name: "leaky-mcp",
+        version: "1.0.0",
+        mcpTemplate: "mcp.json",
+      }),
+    );
+    expect(() => installPack(leakyPack, target)).toThrow(
+      /hardcoded credential/i,
+    );
 
     // 3. Test pack freshness & auto-update on a clean skills-only pack alongside unrelated skills!
     const skillsOnlySrc = join(dir, "skills-pack");

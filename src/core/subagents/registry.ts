@@ -60,6 +60,22 @@ const DEFAULT_WRITE_TOOLS = [
   "shell_stop",
 ] as const;
 
+const SUBAGENT_FORBIDDEN_TOOLS = new Set<string>([
+  "launch_subagent",
+  "launch_subagents_parallel",
+  "switch_mode",
+]);
+
+const SUBAGENT_MUTATING_TOOLS = new Set<string>([
+  "edit_file",
+  "edit_multiple_files",
+  "create_directory",
+  "move_file",
+  "shell",
+  "knowledge_upsert",
+  "knowledge_correct",
+]);
+
 const BUILTIN_SUBAGENT_KINDS: readonly SubagentKindConfig[] = [
   {
     id: "research",
@@ -125,8 +141,17 @@ function renderTemplateText(
   raw: string,
   inheritBasePrompt: boolean,
   baseSystemPrompt?: string,
+  fallbackLiteralOnCompileError = false,
 ): string {
-  const rendered = compile(raw)(promptContext(config)).trim();
+  let rendered: string;
+  try {
+    rendered = compile(raw)(promptContext(config)).trim();
+  } catch (err) {
+    if (!fallbackLiteralOnCompileError) {
+      throw err;
+    }
+    rendered = raw.trim();
+  }
   const sections = inheritBasePrompt
     ? [baseSystemPrompt?.trim(), rendered]
     : [rendered];
@@ -203,7 +228,26 @@ function loadCustomSubagentsFromDir(dir: string): LoadedCustomSubagent[] {
       if (!id) {
         continue;
       }
-      const readOnly = fm.data.readOnly ?? true;
+      const requestedTools = fm.data.tools?.filter(
+        (toolName) => !SUBAGENT_FORBIDDEN_TOOLS.has(toolName),
+      );
+      const hasMutatingTool = Boolean(
+        requestedTools?.some((toolName) =>
+          SUBAGENT_MUTATING_TOOLS.has(toolName),
+        ),
+      );
+      const readOnly =
+        fm.data.readOnly !== undefined ? fm.data.readOnly : !hasMutatingTool;
+      const effectiveTools =
+        requestedTools !== undefined
+          ? readOnly
+            ? requestedTools.filter(
+                (toolName) => !SUBAGENT_MUTATING_TOOLS.has(toolName),
+              )
+            : requestedTools
+          : readOnly
+            ? DEFAULT_ALLOWED_TOOLS
+            : DEFAULT_WRITE_TOOLS;
       const body = parsed.content.trim();
       if (!body) {
         continue;
@@ -214,9 +258,7 @@ function loadCustomSubagentsFromDir(dir: string): LoadedCustomSubagent[] {
           name: fm.data.name ?? id,
           promptPath: filePath,
           description: fm.data.description,
-          allowedTools:
-            fm.data.tools ??
-            (readOnly ? DEFAULT_ALLOWED_TOOLS : DEFAULT_WRITE_TOOLS),
+          allowedTools: effectiveTools,
           readOnly,
           inheritBasePrompt: fm.data.inheritBasePrompt ?? true,
           modelTier: fm.data.modelTier,
@@ -271,6 +313,7 @@ export function createSubagentRegistry(
       entry.body,
       entry.config.inheritBasePrompt,
       options?.systemPrompt,
+      true,
     );
     if (!instructions) {
       continue;

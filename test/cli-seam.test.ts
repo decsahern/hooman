@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Command } from "commander";
 import { registerHarnessCommands } from "../src/cli/harness-commands.js";
+import { KnowledgeStore } from "../src/core/knowledge/index.js";
 
 const tempDirs: string[] = [];
 
@@ -127,10 +128,44 @@ describe("modular Slice 1 CLI seam (knowledge, pack, hooks, policy)", () => {
     expect(runCli(["pack", "verify"])).toContain("ok\tdemo-pack");
     expect(runCli(["pack", "check"])).toContain("up_to_date\tdemo-pack@1.0.0");
 
-    // 4. knowledge search
+    // 4. knowledge search & ACL-enforced knowledge sync export
+    const kb = new KnowledgeStore(
+      join(workDir, ".hooman", "knowledge", "project.sqlite"),
+    );
+    try {
+      kb.upsertRecord({
+        type: "note",
+        title: "Public CLI note",
+        compiledTruth: "Visible to all org members.",
+        visibility: "org",
+      });
+      kb.upsertRecord({
+        type: "note",
+        title: "Restricted CLI note",
+        compiledTruth: "Executive eyes only.",
+        visibility: "restricted",
+        allowedActors: ["exec@acme.com"],
+      });
+    } finally {
+      kb.close();
+    }
+
     const searchOut = JSON.parse(
       runCli(["knowledge", "search", "nonexistent"]),
     );
     expect(searchOut.grounded).toBe(false);
-  }, 60_000);
+
+    const exportDir = join(workDir, "exported-vault");
+    const exportOut = runCli([
+      "knowledge",
+      "sync",
+      "export",
+      exportDir,
+      "--actor",
+      "intern@acme.com",
+      "--role",
+      "viewer",
+    ]);
+    expect(exportOut).toContain("Exported 1 record(s)");
+  }, 120_000);
 });

@@ -15,13 +15,31 @@ function readPolicyFile(filePath: string): PolicyFile | null {
   if (!filePath || !existsSync(filePath)) {
     return null;
   }
+  let rawText: string;
   try {
-    const raw = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-    const parsed = PolicyFileSchema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+    rawText = readFileSync(filePath, "utf8");
+  } catch (err) {
+    throw new Error(
+      `Failed to read policy file "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in policy file "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const parsed = PolicyFileSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const pathPrefix = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
+    throw new Error(
+      `Invalid policy schema in "${filePath}": ${pathPrefix}${issue?.message ?? parsed.error.message}`,
+    );
+  }
+  return parsed.data;
 }
 
 /**

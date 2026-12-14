@@ -18,7 +18,7 @@ const PATH_TOOL_KEYS: Record<string, readonly string[]> = {
   read_file: ["path"],
   read_multiple_files: ["paths"],
   edit_multiple_files: ["edits"],
-  edit_file: ["path"],
+  edit_file: ["path", "new_path"],
   fetch: ["save_as"],
   create_directory: ["path"],
   move_file: ["source", "destination"],
@@ -83,6 +83,12 @@ function extractPaths(tool: string, input: unknown): string[] | null {
       for (const item of value) {
         if (typeof item === "string" && item.trim()) {
           paths.push(normalizeUserPath(item));
+        } else if (isRecord(item)) {
+          for (const sub of [item.path, item.new_path]) {
+            if (typeof sub === "string" && sub.trim()) {
+              paths.push(normalizeUserPath(sub));
+            }
+          }
         }
       }
     }

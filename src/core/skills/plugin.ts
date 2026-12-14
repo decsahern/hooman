@@ -75,6 +75,17 @@ export function createAgentSkillSources(
   return sources;
 }
 
+/**
+ * Resolved on-disk skill directories currently active for the workspace/user,
+ * used by filesystem read guards so companion files inside `~/.hooman/skills`
+ * or gitignored `.cursor/skills` / `.hooman/skills` remain readable.
+ */
+export function skillReadRootDirs(options: SkillSourceOptions = {}): string[] {
+  return createAgentSkillSources(options).filter(
+    (source): source is string => typeof source === "string",
+  );
+}
+
 export function createAgentSkillsPlugin(
   options: SkillSourceOptions = {},
 ): AgentSkills {

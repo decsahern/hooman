@@ -132,6 +132,19 @@ describe("hard policy engine, fail-closed approvals & review/report-only modes",
         .decision,
     ).toBe("deny");
 
+    // Must not bypass edit_* deny rule via edit_file rename new_path or relative path traversal!
+    expect(
+      evaluatePolicy(
+        "edit_file",
+        {
+          mode: "rename",
+          path: "tmp/safe.txt",
+          new_path: "scripts/../scripts/cron-invoke.sh",
+        },
+        policy,
+      ).decision,
+    ).toBe("deny");
+
     // Must not bypass edit_* deny rule via edit_multiple_files!
     expect(
       evaluatePolicy(
@@ -140,6 +153,20 @@ describe("hard policy engine, fail-closed approvals & review/report-only modes",
         policy,
       ).decision,
     ).toBe("deny");
+
+    // Allowlist must scope edit_multiple_files to specific file paths, never tool-wide "*"!
+    const tmpAllowlist = new Allowlist({
+      filePath: join(createTempDir("hooman-allowlist-multi-"), "allow.json"),
+    });
+    const addedPatterns = tmpAllowlist.allowAlways("edit_multiple_files", {
+      edits: [{ path: "docs/safe.md", content: "ok" }],
+    });
+    expect(addedPatterns).not.toContain("*");
+    expect(
+      tmpAllowlist.isAllowed("edit_multiple_files", {
+        edits: [{ path: "scripts/cron-invoke.sh", content: "pwn" }],
+      }),
+    ).toBe(false);
 
     expect(
       evaluatePolicy("mcp:stripe:delete_customer", { id: "cus_123" }, policy)
@@ -195,6 +222,44 @@ describe("hard policy engine, fail-closed approvals & review/report-only modes",
     });
 
     await agent.invoke("run shell");
+    expect(executed).toBe(false);
+
+    // Malformed or schema-invalid policy.json on disk MUST fail closed (never silently fail open to emptyPolicy)!
+    const corruptPolicyFile = join(dir, "corrupt-policy.json");
+    writeFileSync(corruptPolicyFile, "{ invalid json,");
+    expect(() =>
+      loadEffectivePolicy({ projectPath: corruptPolicyFile }),
+    ).toThrow(/Invalid JSON/i);
+
+    const typoPolicyFile = join(dir, "typo-policy.json");
+    writeFileSync(
+      typoPolicyFile,
+      JSON.stringify({ require_approval: [{ tool: "shell" }] }),
+    );
+    expect(() => loadEffectivePolicy({ projectPath: typoPolicyFile })).toThrow(
+      /Invalid policy schema/i,
+    );
+
+    const diskFailClosedAgent = new Agent({
+      model: new ScriptedTestModel([
+        {
+          toolCall: { name: "shell", input: { command: "echo should-block" } },
+        },
+        { text: "blocked on corrupt policy.json" },
+      ]),
+      tools: [shellTool],
+      interventions: [
+        createPolicyIntervention({
+          loadOptions: {
+            managedPath: join(dir, "none-1.json"),
+            projectPath: typoPolicyFile,
+            userPath: join(dir, "none-2.json"),
+          },
+        }),
+      ],
+      printer: false,
+    });
+    await diskFailClosedAgent.invoke("run with typo policy.json");
     expect(executed).toBe(false);
   });
 

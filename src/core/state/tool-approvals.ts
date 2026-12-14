@@ -1,5 +1,5 @@
 import { getModeTools, isModeListedTool } from "../modes/definitions.js";
-import { builtInSkillsPath } from "../skills/plugin.js";
+import { builtInSkillsPath, skillReadRootDirs } from "../skills/plugin.js";
 import { getModeState } from "./session-mode.js";
 import type { SessionMode } from "./session-mode.js";
 import {
@@ -218,7 +218,12 @@ function isImplicitPathAllowed(
 ): boolean {
   const attachments = attachmentsPath();
   const plans = plansPath();
-  const readRoots = [attachments, plans, builtInSkillsPath()];
+  const readRoots = [
+    attachments,
+    plans,
+    builtInSkillsPath(),
+    ...skillReadRootDirs(),
+  ];
   if (
     mode === "ask" ||
     mode === "plan" ||

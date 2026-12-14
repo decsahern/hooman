@@ -1,15 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
-  collectSafePackDirFiles,
+  computePackSourceDigest,
   installPack,
   readPacksLock,
-  resolveSafePackAssetPath,
   type InstallPackOptions,
 } from "./installer.js";
-import { PackManifestSchema, type PackLockEntry } from "./schema.js";
+import type { PackLockEntry } from "./schema.js";
 
 const DEFAULT_GIT_TIMEOUT_MS = 5_000;
 
@@ -65,111 +63,21 @@ function isRemoteGitSource(source: string): boolean {
   return /^(?:https?:\/\/|git@|ssh:\/\/)/.test(source.trim());
 }
 
-function sha256Buffer(buf: Buffer): string {
-  return createHash("sha256").update(buf).digest("hex");
-}
-
-/**
- * Computes the exact same destination-relative SHA-256 digest that `installPack`
- * records in `.hooman/packs.lock.json`, directly from a local pack source dir.
- */
-function computeLocalPackSourceDigest(packRoot: string): {
-  version: string;
-  digest: string;
-} {
-  const manifestPath = join(packRoot, "hooman-pack.json");
-  if (!existsSync(manifestPath)) {
-    throw new Error(`Missing hooman-pack.json in "${packRoot}".`);
-  }
-  const manifest = PackManifestSchema.parse(
-    JSON.parse(readFileSync(manifestPath, "utf8")),
-  );
-
-  const fileMap = new Map<string, string>();
-
-  const addDirAsset = (
-    srcRel: string | undefined,
-    fieldName: string,
-    destSubdir: string,
-  ) => {
-    if (!srcRel) {
-      return;
-    }
-    const srcDir = resolveSafePackAssetPath(packRoot, srcRel, fieldName);
-    if (!existsSync(srcDir)) {
-      return;
-    }
-    for (const srcFile of collectSafePackDirFiles(srcDir, packRoot)) {
-      const relInSubdir = relative(srcDir, srcFile).replaceAll("\\", "/");
-      fileMap.set(`.hooman/${destSubdir}/${relInSubdir}`, srcFile);
-    }
-  };
-
-  const addFileAsset = (
-    srcRel: string | undefined,
-    fieldName: string,
-    destName: string,
-  ) => {
-    if (!srcRel) {
-      return;
-    }
-    const srcFile = resolveSafePackAssetPath(packRoot, srcRel, fieldName);
-    if (!existsSync(srcFile)) {
-      return;
-    }
-    fileMap.set(`.hooman/${destName}`, srcFile);
-  };
-
-  addDirAsset(manifest.skillsDir, "skillsDir", "skills");
-  addDirAsset(manifest.agentsDir, "agentsDir", "agents");
-  addDirAsset(manifest.workflowsDir, "workflowsDir", "workflows");
-  addDirAsset(manifest.profilesDir, "profilesDir", "profiles");
-  addFileAsset(manifest.policyFile, "policyFile", "policy.json");
-  addFileAsset(manifest.hooksFile, "hooksFile", "hooks.json");
-  addFileAsset(
-    manifest.workspaceTemplate,
-    "workspaceTemplate",
-    "workspace.json",
-  );
-  addFileAsset(manifest.mcpTemplate, "mcpTemplate", "mcp.template.json");
-
-  const sortedRelPaths = [...fileMap.keys()].sort((a, b) => a.localeCompare(b));
-  if (sortedRelPaths.length === 0) {
-    return {
-      version: manifest.version,
-      digest: sha256Buffer(readFileSync(manifestPath)),
-    };
-  }
-
-  const hash = createHash("sha256");
-  for (const relPath of sortedRelPaths) {
-    const srcFile = fileMap.get(relPath);
-    if (!srcFile) {
-      continue;
-    }
-    hash.update(relPath);
-    hash.update("\0");
-    hash.update(readFileSync(srcFile));
-    hash.update("\0");
-  }
-
-  return {
-    version: manifest.version,
-    digest: hash.digest("hex"),
-  };
-}
-
 function queryGitRemoteHead(source: string, timeoutMs: number): string | null {
   try {
-    const output = execFileSync("git", ["ls-remote", source.trim(), "HEAD"], {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
+    const output = execFileSync(
+      "git",
+      ["ls-remote", "--", source.trim(), "HEAD"],
+      {
+        encoding: "utf8",
+        timeout: timeoutMs,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: "0",
+        },
       },
-    });
+    );
     const firstLine = output.trim().split(/\r?\n/)[0] ?? "";
     const match = firstLine.match(/^([0-9a-f]{40})\s+/i);
     return match?.[1] ?? null;
@@ -258,16 +166,18 @@ function inspectPackEntry(
   }
 
   try {
-    const latest = computeLocalPackSourceDigest(localRoot);
+    const latest = computePackSourceDigest(localRoot);
+    const baselineHash = entry.sourceDigest ?? entry.digest;
     const isUpToDate =
-      latest.digest === entry.digest && latest.version === entry.version;
+      latest.digest === baselineHash &&
+      latest.manifest.version === entry.version;
     return {
       id: entry.name,
       version: entry.version,
-      latestVersion: latest.version,
+      latestVersion: latest.manifest.version,
       source: entry.source,
       status: isUpToDate ? "up_to_date" : "update_available",
-      currentHash: entry.digest,
+      currentHash: baselineHash,
       latestHash: latest.digest,
     };
   } catch (err) {

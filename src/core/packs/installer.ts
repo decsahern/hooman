@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -25,6 +26,7 @@ import {
   type PolicyFile,
   type PolicyRule,
 } from "../policy/schema.js";
+import { scanToolInputForSecrets } from "../policy/secret-scan.js";
 import { isResolvedPathInsideDir } from "../utils/normalize-user-path.js";
 import { localPacksLockPath } from "../utils/paths.js";
 import {
@@ -148,9 +150,133 @@ export function computeFilesDigest(
   return hash.digest("hex");
 }
 
+/**
+ * Computes the destination-relative SHA-256 digest of a pack's unmerged source
+ * files directly from `packRoot`, independent of any target workspace merges.
+ */
+export function computePackSourceDigest(packRoot: string): {
+  manifest: PackManifest;
+  digest: string;
+} {
+  const manifestPath = join(packRoot, "hooman-pack.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`Missing hooman-pack.json in "${packRoot}".`);
+  }
+  const manifest = PackManifestSchema.parse(
+    JSON.parse(readFileSync(manifestPath, "utf8")),
+  );
+
+  const fileMap = new Map<string, string>();
+  const addDirAsset = (
+    srcRel: string | undefined,
+    fieldName: string,
+    destSubdir: string,
+  ) => {
+    if (!srcRel) {
+      return;
+    }
+    const srcDir = resolveSafePackAssetPath(packRoot, srcRel, fieldName);
+    if (!existsSync(srcDir)) {
+      return;
+    }
+    for (const srcFile of collectSafePackDirFiles(srcDir, packRoot)) {
+      const relInSubdir = relative(srcDir, srcFile).replaceAll("\\", "/");
+      fileMap.set(`.hooman/${destSubdir}/${relInSubdir}`, srcFile);
+    }
+  };
+  const addFileAsset = (
+    srcRel: string | undefined,
+    fieldName: string,
+    destName: string,
+  ) => {
+    if (!srcRel) {
+      return;
+    }
+    const srcFile = resolveSafePackAssetPath(packRoot, srcRel, fieldName);
+    if (!existsSync(srcFile)) {
+      return;
+    }
+    if (lstatSync(srcFile).isDirectory()) {
+      throw new Error(
+        `Invalid pack manifest "${fieldName}" path "${srcRel}": expected a file, found a directory.`,
+      );
+    }
+    fileMap.set(`.hooman/${destName}`, srcFile);
+  };
+
+  addDirAsset(manifest.skillsDir, "skillsDir", "skills");
+  addDirAsset(manifest.agentsDir, "agentsDir", "agents");
+  addDirAsset(manifest.workflowsDir, "workflowsDir", "workflows");
+  addDirAsset(manifest.profilesDir, "profilesDir", "profiles");
+  addFileAsset(manifest.policyFile, "policyFile", "policy.json");
+  addFileAsset(manifest.hooksFile, "hooksFile", "hooks.json");
+  addFileAsset(
+    manifest.workspaceTemplate,
+    "workspaceTemplate",
+    "workspace.json",
+  );
+  addFileAsset(manifest.mcpTemplate, "mcpTemplate", "mcp.template.json");
+
+  const sortedRelPaths = [...fileMap.keys()].sort((a, b) => a.localeCompare(b));
+  if (sortedRelPaths.length === 0) {
+    return {
+      manifest,
+      digest: sha256Buffer(readFileSync(manifestPath)),
+    };
+  }
+
+  const hash = createHash("sha256");
+  for (const relPath of sortedRelPaths) {
+    const srcFile = fileMap.get(relPath);
+    if (!srcFile) {
+      continue;
+    }
+    hash.update(relPath);
+    hash.update("\0");
+    hash.update(readFileSync(srcFile));
+    hash.update("\0");
+  }
+  return { manifest, digest: hash.digest("hex") };
+}
+
+function assertSafeTargetPath(targetRoot: string, destPath: string): void {
+  const resolvedRoot = resolve(targetRoot);
+  const resolvedDest = resolve(destPath);
+  const rel = relative(resolvedRoot, resolvedDest);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(
+      `Destination path "${destPath}" escapes target root "${targetRoot}".`,
+    );
+  }
+  const realRoot = existsSync(resolvedRoot)
+    ? realpathSync(resolvedRoot)
+    : resolvedRoot;
+  let cursor = resolvedRoot;
+  for (const segment of rel.split(/[\\/]+/).filter(Boolean)) {
+    cursor = join(cursor, segment);
+    if (!existsSync(cursor)) {
+      break;
+    }
+    if (lstatSync(cursor).isSymbolicLink()) {
+      throw new Error(
+        `Refusing to write through symbolic link "${cursor}" inside target workspace.`,
+      );
+    }
+    if (existsSync(resolvedRoot)) {
+      const realCursor = realpathSync(cursor);
+      if (!isStrictSubpath(realCursor, realRoot)) {
+        throw new Error(
+          `Destination path "${cursor}" resolves outside "${targetRoot}".`,
+        );
+      }
+    }
+  }
+}
+
 function validateMcpTemplateHasNoHardcodedSecrets(raw: string): void {
   // Require placeholders (${ENV_VAR}) rather than literal credentials in pack templates.
   if (
+    scanToolInputForSecrets("pack_mcp_template", raw) !== null ||
     /\b(?:AKIA[0-9A-Z]{16}|sk-ant-[A-Za-z0-9_-]{20,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|[sr]k_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b/.test(
       raw,
     )
@@ -289,6 +415,15 @@ function verifySingleLockEntry(
         reason: `Invalid path "${rel}" outside .hooman/ in lockfile`,
       };
     }
+    try {
+      assertSafeTargetPath(hoomanDir, abs);
+    } catch (err) {
+      return {
+        name: entry.name,
+        ok: false,
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
   const abs = entry.installedFiles.map((rel) => resolve(resolvedTarget, rel));
   const missing = abs.filter((f) => !existsSync(f));
@@ -327,10 +462,24 @@ export function installPack(
   let tempClone: string | null = null;
 
   if (isRemoteGitSource(source)) {
-    tempClone = join(tmpdir(), `hooman-pack-${Date.now().toString(36)}`);
-    execFileSync("git", ["clone", "--depth", "1", source.trim(), tempClone], {
-      stdio: "pipe",
-    });
+    tempClone = mkdtempSync(join(tmpdir(), "hooman-pack-"));
+    execFileSync(
+      "git",
+      [
+        "clone",
+        "--depth",
+        "1",
+        "--config",
+        "protocol.file.allow=never",
+        "--",
+        source.trim(),
+        tempClone,
+      ],
+      {
+        stdio: "pipe",
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      },
+    );
     packRoot = tempClone;
   } else {
     packRoot = resolve(source);
@@ -341,11 +490,15 @@ export function installPack(
     if (!existsSync(manifestPath)) {
       throw new Error(`Missing hooman-pack.json in "${source}".`);
     }
-    const manifest: PackManifest = PackManifestSchema.parse(
-      JSON.parse(readFileSync(manifestPath, "utf8")),
-    );
+    const { manifest, digest: sourceDigest } =
+      computePackSourceDigest(packRoot);
 
     const hoomanDir = join(resolvedTarget, ".hooman");
+    if (existsSync(hoomanDir) && lstatSync(hoomanDir).isSymbolicLink()) {
+      throw new Error(
+        `Refusing to install pack into symbolic link "${hoomanDir}".`,
+      );
+    }
     const lock = readPacksLock(resolvedTarget);
     const priorEntry = lock.packs[manifest.name];
     const priorEntryClean =
@@ -362,6 +515,7 @@ export function installPack(
       destFile: string;
       relTarget: string;
       content: string;
+      wasMerged: boolean;
     };
 
     const plannedDirCopies: PlannedDirCopy[] = [];
@@ -388,6 +542,7 @@ export function installPack(
             `Invalid pack file destination "${relInSubdir}" outside .hooman/${destSubdir}.`,
           );
         }
+        assertSafeTargetPath(hoomanDir, destFile);
         plannedDirCopies.push({
           srcFile,
           destFile,
@@ -412,19 +567,30 @@ export function installPack(
       if (!existsSync(srcFile)) {
         return;
       }
+      if (lstatSync(srcFile).isDirectory()) {
+        throw new Error(
+          `Invalid pack manifest "${fieldName}" path "${srcRel}": expected a file, found a directory.`,
+        );
+      }
       const raw = readFileSync(srcFile, "utf8");
       opts?.validate?.(raw);
 
       const destFile = join(hoomanDir, destName);
+      assertSafeTargetPath(hoomanDir, destFile);
       const relTarget = relative(resolvedTarget, destFile).replaceAll(
         "\\",
         "/",
       );
       let finalContent = raw;
+      let wasMerged = false;
 
       if (opts?.protectExisting && existsSync(destFile)) {
+        const wasMergedPreviously = Boolean(
+          priorEntry?.mergedFiles?.includes(relTarget),
+        );
         const ownedAndUnmodified =
           priorEntryClean &&
+          !wasMergedPreviously &&
           Boolean(priorEntry?.installedFiles.includes(relTarget));
         if (!ownedAndUnmodified) {
           if (options.merge === true) {
@@ -433,6 +599,7 @@ export function installPack(
               opts.protectExisting === "policy"
                 ? mergePolicyJsonStrings(existingRaw, raw)
                 : mergeHooksJsonStrings(existingRaw, raw);
+            wasMerged = true;
           } else if (options.overwrite !== true) {
             throw new Error(
               `Refusing to clobber existing .hooman/${destName}; pass { merge: true } (--merge) or { overwrite: true } (--overwrite).`,
@@ -445,6 +612,7 @@ export function installPack(
         destFile,
         relTarget,
         content: finalContent,
+        wasMerged,
       });
     };
 
@@ -477,6 +645,8 @@ export function installPack(
     mkdirSync(hoomanDir, { recursive: true });
     const installedFiles: string[] = [];
 
+    const mergedFiles: string[] = [];
+
     for (const op of plannedDirCopies) {
       mkdirSync(dirname(op.destFile), { recursive: true });
       copyFileSync(op.srcFile, op.destFile);
@@ -487,9 +657,15 @@ export function installPack(
       mkdirSync(dirname(op.destFile), { recursive: true });
       writeFileSync(op.destFile, op.content, "utf8");
       installedFiles.push(op.relTarget);
+      if (op.wasMerged) {
+        mergedFiles.push(op.relTarget);
+      }
     }
 
     const uniqueInstalled = [...new Set(installedFiles)].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    const uniqueMerged = [...new Set(mergedFiles)].sort((a, b) =>
       a.localeCompare(b),
     );
     const absoluteFiles = uniqueInstalled.map((rel) =>
@@ -505,7 +681,9 @@ export function installPack(
       version: manifest.version,
       source,
       digest,
+      sourceDigest,
       installedFiles: uniqueInstalled,
+      ...(uniqueMerged.length > 0 ? { mergedFiles: uniqueMerged } : {}),
       installedAt: new Date().toISOString(),
     };
 

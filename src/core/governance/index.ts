@@ -21,6 +21,9 @@ export {
   type RbacAuthorizationResult,
 } from "./rbac.js";
 export {
+  GOVERNANCE_DAILY_BUDGET_KEY,
+  GOVERNANCE_LEDGER_PATH_KEY,
+  assertDailyBudgetAvailable,
   createGovernancePlugin,
   recordGovernanceEvent,
   isLedgerEnabled,

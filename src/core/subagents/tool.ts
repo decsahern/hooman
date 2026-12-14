@@ -1,7 +1,10 @@
 import {
   Agent,
+  InterventionActions,
+  InterventionHandler,
   tool,
-  type InterventionHandler,
+  type BeforeToolCallEvent,
+  type OnError,
   type Tool,
   type ToolContext,
 } from "@strands-agents/sdk";
@@ -9,6 +12,12 @@ import type { BaseModelConfig, Model } from "@strands-agents/sdk";
 import { z } from "zod";
 import { GitignoreGuardIntervention } from "../agent/gitignore-guard-intervention.js";
 import type { ModelTier } from "../config.js";
+import {
+  assertDailyBudgetAvailable,
+  GOVERNANCE_DAILY_BUDGET_KEY,
+  GOVERNANCE_LEDGER_PATH_KEY,
+  readStringAppState,
+} from "../governance/index.js";
 import {
   HoomanPreToolHooksIntervention,
   HoomanStopGateIntervention,
@@ -20,7 +29,12 @@ import {
   LLM_MODALITY_STATE_KEY,
   setLlmModality,
 } from "../state/llm-modality.js";
-import { getModeState } from "../state/session-mode.js";
+import {
+  getModeState,
+  MODE_STATE_KEY,
+  type SessionMode,
+} from "../state/session-mode.js";
+import { readOnlyModeWriteRejectionMessage } from "../state/tool-approvals.js";
 import { isYoloEnabled, YOLO_STATE_KEY } from "../state/yolo.js";
 import { getCwd, runWithCwd } from "../utils/cwd-context.js";
 import type { ResolvedLlmMetadata } from "../utils/metadata.js";
@@ -147,11 +161,51 @@ function kindCatalog(registry: SubagentRegistry): string {
     .join("\n");
 }
 
+/**
+ * Enforces read-only write/download rejections (e.g. `fetch` with `save_as` or
+ * mutating tools) inside read-only subagents and read-only parent sessions,
+ * even when no interactive `HoomanToolApprovalIntervention` is attached.
+ */
+class SubagentModeGuardIntervention extends InterventionHandler {
+  public readonly name = "hooman:subagent-mode-guard";
+  public override readonly onError: OnError = "deny";
+
+  public override beforeToolCall(
+    event: BeforeToolCallEvent,
+  ):
+    | ReturnType<typeof InterventionActions.proceed>
+    | ReturnType<typeof InterventionActions.deny> {
+    const reject = readOnlyModeWriteRejectionMessage(
+      event.agent,
+      event.toolUse.name,
+      event.toolUse.input,
+    );
+    if (reject) {
+      return InterventionActions.deny(reject);
+    }
+    return InterventionActions.proceed();
+  }
+}
+
+function resolveChildSessionMode(
+  kind: SubagentKindDefinition,
+  parentMode: SessionMode,
+): SessionMode {
+  if (READ_ONLY_SESSION_MODES.has(parentMode)) {
+    return parentMode;
+  }
+  if (kind.readOnly) {
+    return "ask";
+  }
+  return parentMode;
+}
+
 function buildChildInterventions(
   kind: SubagentKindDefinition,
   inherited: readonly InterventionHandler[] | undefined,
 ): InterventionHandler[] {
   const handlers: InterventionHandler[] = [
+    new SubagentModeGuardIntervention(),
     new GitignoreGuardIntervention(),
     createPolicyIntervention(),
     new HoomanPreToolHooksIntervention(),
@@ -187,8 +241,26 @@ async function runSingleSubagent(
       output: `Cannot launch write-capable subagent '${kind.id}' while in read-only '${parentMode}' mode.`,
     };
   }
+  if (!kind.readOnly && parentMode !== "agent") {
+    return {
+      ok: false,
+      output: `Cannot launch write-capable subagent '${kind.id}' while in '${parentMode}' mode (switch to 'agent' mode first).`,
+    };
+  }
 
   try {
+    const budgetOverrideRaw = context.agent.appState.get(
+      GOVERNANCE_DAILY_BUDGET_KEY,
+    );
+    assertDailyBudgetAvailable({
+      dbPath: readStringAppState(context.agent, GOVERNANCE_LEDGER_PATH_KEY),
+      dailyBudgetUsd:
+        typeof budgetOverrideRaw === "number" ? budgetOverrideRaw : undefined,
+      profileId: readStringAppState(context.agent, "hooman.profileId"),
+      sessionId: readAppStateString(context, "sessionId"),
+      actor: readAppStateString(context, "userId"),
+    });
+
     const explicitModel = input.model?.trim() || undefined;
     const tieredModel =
       !explicitModel && kind.modelTier
@@ -203,6 +275,7 @@ async function runSingleSubagent(
       kind,
       options.interventions,
     );
+    const childMode = resolveChildSessionMode(kind, parentMode);
 
     const child = new Agent({
       name: `${options.parent}-${kind.id}`,
@@ -215,6 +288,7 @@ async function runSingleSubagent(
         ...(readAppStateString(context, "sessionId")
           ? { sessionId: readAppStateString(context, "sessionId") }
           : {}),
+        [MODE_STATE_KEY]: childMode,
         ...(isYoloEnabled(context.agent) ? { [YOLO_STATE_KEY]: true } : {}),
         "hooman.subagentKind": kind.id,
         ...(modality ? { [LLM_MODALITY_STATE_KEY]: modality } : {}),
@@ -295,7 +369,8 @@ export function createSubagentTools(
   const baseTools = options.tools.filter(
     (entry) =>
       entry.name !== LAUNCH_SUBAGENT_TOOL_NAME &&
-      entry.name !== LAUNCH_SUBAGENTS_PARALLEL_TOOL_NAME,
+      entry.name !== LAUNCH_SUBAGENTS_PARALLEL_TOOL_NAME &&
+      entry.name !== "switch_mode",
   );
   const inputSchema = buildInputSchema(kindIds, options.modelNames);
   const parallelInputSchema = z.object({

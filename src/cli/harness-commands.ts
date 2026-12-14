@@ -94,9 +94,9 @@ export function registerHarnessCommands(
             ...(viewer ? { viewer } : {}),
           });
           console.log(JSON.stringify(res, null, 2));
+          finalizeExit(0);
         } finally {
           store.close();
-          finalizeExit(0);
         }
       },
     );
@@ -106,26 +106,41 @@ export function registerHarnessCommands(
     .description("Export or import Markdown knowledge vault files.")
     .argument("<direction>", "export or import")
     .argument("<dir>", "Target vault directory.")
-    .action(async (direction: string, dir: string) => {
-      const { KnowledgeStore } = await import("../core/knowledge/index.js");
-      const store = new KnowledgeStore();
-      try {
-        if (direction === "export") {
-          const count = store.exportMarkdownVault(dir);
-          console.log(`Exported ${count} record(s) to ${dir}.`);
-        } else if (direction === "import") {
-          const count = store.importMarkdownVault(dir);
-          console.log(`Imported ${count} record(s) from ${dir}.`);
-        } else {
-          console.error('Use "export" or "import".');
-          finalizeExit(1);
-          return;
+    .option("--actor <actor>", "Viewer actor identity for ACL-filtered export.")
+    .option("--role <role>", "Viewer RBAC role for ACL-filtered export.")
+    .option("--admin", "Evaluate export with admin ACL privileges.", false)
+    .action(
+      async (
+        direction: string,
+        dir: string,
+        options: { actor?: string; role?: string; admin?: boolean },
+      ) => {
+        const { KnowledgeStore, resolveTrustedViewerContext } =
+          await import("../core/knowledge/index.js");
+        const cliViewer = buildCliViewerContext(options);
+        const viewer = resolveTrustedViewerContext({ viewer: cliViewer });
+        const store = new KnowledgeStore();
+        try {
+          if (direction === "export") {
+            const count = store.exportMarkdownVault(
+              dir,
+              viewer ? { viewer } : undefined,
+            );
+            console.log(`Exported ${count} record(s) to ${dir}.`);
+          } else if (direction === "import") {
+            const count = store.importMarkdownVault(dir);
+            console.log(`Imported ${count} record(s) from ${dir}.`);
+          } else {
+            console.error('Use "export" or "import".');
+            finalizeExit(1);
+            return;
+          }
+          finalizeExit(0);
+        } finally {
+          store.close();
         }
-        finalizeExit(0);
-      } finally {
-        store.close();
-      }
-    });
+      },
+    );
 
   knowledge
     .command("mcp")

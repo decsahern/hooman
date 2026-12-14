@@ -4,7 +4,7 @@ import {
   type BeforeToolCallEvent,
   type OnError,
 } from "@strands-agents/sdk";
-import { builtInSkillsPath } from "../skills/plugin.js";
+import { builtInSkillsPath, skillReadRootDirs } from "../skills/plugin.js";
 import { assertPathNotGitignored } from "../utils/gitignore.js";
 import {
   isResolvedPathInsideDir,
@@ -109,14 +109,15 @@ export class GitignoreGuardIntervention extends InterventionHandler {
     }
 
     const probes = extractPathProbes(toolName, input as ToolInput);
-    const bundledSkills = builtInSkillsPath();
+    const skillRoots = [builtInSkillsPath(), ...skillReadRootDirs()];
     for (const probe of probes) {
       const resolved = normalizeUserPath(probe.path);
-      // Bundled skill assets often live under dist/ (gitignored). Reads
-      // of that tree must work so design/coding skills can load shells.
+      // Bundled and discovered skill assets may live under gitignored trees
+      // (dist/, .cursor/skills, .claude/skills, .agents/skills, .hooman/skills).
+      // Reads of those trees must work so skills can load companion references.
       if (
         READ_TOOLS.has(toolName) &&
-        isResolvedPathInsideDir(resolved, bundledSkills)
+        skillRoots.some((root) => isResolvedPathInsideDir(resolved, root))
       ) {
         continue;
       }

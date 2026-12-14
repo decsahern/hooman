@@ -24,28 +24,49 @@ function normalizePathForMatch(value: string): string {
   return value.replaceAll("\\", "/");
 }
 
-function extractMultiEditPaths(toolName: string, toolInput: unknown): string[] {
-  if (
-    toolName !== "edit_multiple_files" ||
-    !toolInput ||
-    typeof toolInput !== "object"
-  ) {
-    return [];
-  }
-  const edits = (toolInput as { edits?: unknown }).edits;
-  if (!Array.isArray(edits)) {
+const EXTRA_PATH_FIELDS_BY_TOOL: Record<string, readonly string[]> = {
+  edit_file: ["path", "new_path"],
+  list_directory: ["path"],
+  directory_tree: ["path"],
+  grep: ["path"],
+  preview_design: ["path"],
+  stop_design_preview: ["path"],
+  export_design: ["path", "output_path"],
+};
+
+function extractExtraPolicyPaths(
+  toolName: string,
+  toolInput: unknown,
+): string[] {
+  if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) {
     return [];
   }
   const out: string[] = [];
-  for (const item of edits) {
-    if (!item || typeof item !== "object") {
-      continue;
+  const pushPath = (raw: unknown) => {
+    if (typeof raw === "string" && raw.trim()) {
+      out.push(raw.trim());
+      out.push(normalizeUserPath(raw));
     }
-    const rec = item as { path?: unknown; new_path?: unknown };
-    for (const raw of [rec.path, rec.new_path]) {
-      if (typeof raw === "string" && raw.trim()) {
-        out.push(raw.trim());
-        out.push(normalizeUserPath(raw));
+  };
+
+  const directFields = EXTRA_PATH_FIELDS_BY_TOOL[toolName];
+  if (directFields) {
+    const rec = toolInput as Record<string, unknown>;
+    for (const key of directFields) {
+      pushPath(rec[key]);
+    }
+  }
+
+  if (toolName === "edit_multiple_files") {
+    const edits = (toolInput as { edits?: unknown }).edits;
+    if (Array.isArray(edits)) {
+      for (const item of edits) {
+        if (!item || typeof item !== "object") {
+          continue;
+        }
+        const rec = item as { path?: unknown; new_path?: unknown };
+        pushPath(rec.path);
+        pushPath(rec.new_path);
       }
     }
   }
@@ -101,9 +122,9 @@ export function evaluatePolicy(
   policy: EffectivePolicy,
 ): PolicyDecision {
   const derived = deriveToolResources(toolName, toolInput).values;
-  const extraEditPaths = extractMultiEditPaths(toolName, toolInput);
+  const extraPaths = extractExtraPolicyPaths(toolName, toolInput);
   const resources =
-    extraEditPaths.length > 0 ? [...derived, ...extraEditPaths] : derived;
+    extraPaths.length > 0 ? [...derived, ...extraPaths] : derived;
   const serializedInput = serializeInputCandidate(toolInput);
 
   for (const rule of policy.deny) {

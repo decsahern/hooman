@@ -401,6 +401,36 @@ describe("knowledge brain fail-closed per-document ACL & anti-spoofing", () => {
         supersedesId: ownerDecisionId,
       }),
     ).rejects.toThrow(/Insufficient authority/i);
+    // Unauthenticated knowledge_upsert cannot lock users out by creating/setting restricted visibility
+    await expect(
+      unauthUpsert.invoke({
+        type: "note",
+        slug: "note:public-faq",
+        title: "Lockout attempt",
+        compiledTruth: "Locked",
+        visibility: "restricted",
+        allowedActors: ["attacker@example.com"],
+      }),
+    ).rejects.toThrow(/Access denied/i);
+
+    // Direct store upsertRecord with distinct `id` + colliding restricted `slug` MUST NOT bypass ACL!
+    const collideStore = new KnowledgeStore(dbPath);
+    try {
+      expect(() =>
+        collideStore.upsertRecord(
+          {
+            id: "attacker-custom-id",
+            type: "note",
+            slug: "note:payroll-secret",
+            title: "ID collision bypass attempt",
+            compiledTruth: "Overwritten via distinct id",
+          },
+          { enforceAcl: true },
+        ),
+      ).toThrow(/Access denied/i);
+    } finally {
+      collideStore.close();
+    }
 
     // 2. Operator role via trusted .hooman/org/people.json + HOOMAN_VIEWER_ACTOR env:
     // can flag/correct member-level public records, CANNOT supersede owner records or touch restricted records!

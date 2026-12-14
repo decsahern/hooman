@@ -21,7 +21,11 @@ export type PackLockEntry = {
   version: string;
   source: string;
   digest: string;
+  /** SHA-256 digest of the unmerged pack source files, used for freshness checks after `--merge`. */
+  sourceDigest?: string;
   installedFiles: string[];
+  /** Subset of `installedFiles` that were merged with pre-existing workspace files rather than exclusively pack-owned. */
+  mergedFiles?: string[];
   installedAt: string;
 };
 

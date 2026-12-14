@@ -15,6 +15,9 @@ import { toAdditiveUsage } from "../utils/usage.js";
 import { BudgetCircuitBreaker } from "./budgets.js";
 import { ExecutionLedger, type LedgerEventType } from "./ledger.js";
 
+export const GOVERNANCE_LEDGER_PATH_KEY = "hooman.governanceLedgerPath";
+export const GOVERNANCE_DAILY_BUDGET_KEY = "hooman.governanceDailyBudgetUsd";
+
 export function readStringAppState(
   agent: { appState: { get(key: string): unknown } },
   key: string,
@@ -41,6 +44,50 @@ export function resolveDailyBudgetUsd(override?: number): number | undefined {
   }
   const parsed = Number.parseFloat(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/**
+ * Checks daily spend against `HOOMAN_DAILY_BUDGET_USD` (or `dailyBudgetUsd`),
+ * recording a `budget_halt` event and throwing when the daily cap is exceeded.
+ * Spend is aggregated across all sessions/actors on the ledger (scoped to
+ * `profileId` when set) so opening a new session cannot reset the daily cap.
+ */
+export function assertDailyBudgetAvailable(
+  options: {
+    dbPath?: string;
+    dailyBudgetUsd?: number;
+    profileId?: string;
+    sessionId?: string;
+    actor?: string;
+  } = {},
+): void {
+  if (!isLedgerEnabled()) {
+    return;
+  }
+  const capUsd = resolveDailyBudgetUsd(options.dailyBudgetUsd);
+  if (capUsd === undefined) {
+    return;
+  }
+  const ledger = new ExecutionLedger(options.dbPath);
+  try {
+    const breaker = new BudgetCircuitBreaker(ledger);
+    const check = breaker.checkDailyBudget({
+      capUsd,
+      profileId: options.profileId,
+    });
+    if (check.status === "exceeded") {
+      ledger.record({
+        sessionId: options.sessionId,
+        profileId: options.profileId,
+        actor: options.actor,
+        eventType: "budget_halt",
+        decision: check.message,
+      });
+      throw new Error(check.message);
+    }
+  } finally {
+    ledger.close();
+  }
 }
 
 /**
@@ -146,6 +193,13 @@ export function createGovernancePlugin(
   return {
     name: "hooman:governance",
     initAgent(agent): void {
+      if (options.dbPath) {
+        agent.appState.set(GOVERNANCE_LEDGER_PATH_KEY, options.dbPath);
+      }
+      if (options.dailyBudgetUsd !== undefined) {
+        agent.appState.set(GOVERNANCE_DAILY_BUDGET_KEY, options.dailyBudgetUsd);
+      }
+
       subscribeSubagentUsage(agent, (report) => {
         if (!isLedgerEnabled()) {
           return;
@@ -199,31 +253,14 @@ export function createGovernancePlugin(
           const profileId =
             options.profileId ??
             readStringAppState(event.agent, "hooman.profileId");
-          const capUsd = resolveDailyBudgetUsd(options.dailyBudgetUsd);
 
-          if (capUsd !== undefined) {
-            const ledger = new ExecutionLedger(options.dbPath);
-            try {
-              const breaker = new BudgetCircuitBreaker(ledger);
-              const check = breaker.checkDailyBudget({
-                capUsd,
-                profileId,
-                actor,
-              });
-              if (check.status === "exceeded") {
-                ledger.record({
-                  sessionId,
-                  profileId,
-                  actor,
-                  eventType: "budget_halt",
-                  decision: check.message,
-                });
-                throw new Error(check.message);
-              }
-            } finally {
-              ledger.close();
-            }
-          }
+          assertDailyBudgetAvailable({
+            dbPath: options.dbPath,
+            dailyBudgetUsd: options.dailyBudgetUsd,
+            profileId,
+            sessionId,
+            actor,
+          });
 
           recordGovernanceEvent(
             {

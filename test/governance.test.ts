@@ -18,6 +18,12 @@ import {
   type RbacAction,
 } from "../src/core/governance/index.js";
 import { buildShellChildEnv } from "../src/core/shell/index.js";
+import { Config } from "../src/core/config.js";
+import {
+  createSubagentRegistry,
+  createSubagentTools,
+  LAUNCH_SUBAGENTS_PARALLEL_TOOL_NAME,
+} from "../src/core/subagents/index.js";
 import { emitSubagentUsage } from "../src/core/subagents/usage.js";
 import {
   computeUsageCostUsd,
@@ -221,13 +227,113 @@ describe("enterprise governance: ExecutionLedger, real v1.63.3 costUsd, BudgetCi
     );
     expect(model.callCount).toBe(callsBeforeTurn2);
 
+    // Opening a brand-new session with a DIFFERENT sessionId/userId (as in ACP/daemon)
+    // MUST NOT reset or bypass HOOMAN_DAILY_BUDGET_USD!
+    const secondSessionModel = new ScriptedTestModel([
+      { text: "New session should also be halted" },
+    ]);
+    const secondSessionAgent = new Agent({
+      model: secondSessionModel,
+      appState: { sessionId: "sess-budget-2", userId: "ephemeral-session-2" },
+      plugins: [
+        createGovernancePlugin({
+          dbPath,
+          resolveMetadata: () => metadata,
+        }),
+      ],
+      printer: false,
+    });
+    await expect(
+      secondSessionAgent.invoke("try bypassing budget in new session"),
+    ).rejects.toThrow(/Daily budget cap exceeded/);
+    expect(secondSessionModel.callCount).toBe(0);
+
     const verifyHalt = new ExecutionLedger(dbPath);
     try {
       const halts = verifyHalt.query({ eventType: "budget_halt" });
-      expect(halts).toHaveLength(1);
+      expect(halts).toHaveLength(2);
     } finally {
       verifyHalt.close();
     }
+
+    // Mid-turn parallel subagent fan-out MUST abort remaining queued tasks once daily cap is crossed!
+    const fanoutDbPath = join(dir, "fanout-ledger.sqlite");
+    const cfgPath = join(dir, "config.json");
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        name: "Hooman",
+        providers: [{ name: "openai", provider: "openai", options: {} }],
+        llms: [
+          {
+            name: "sonnet",
+            provider: "openai",
+            options: { model: "claude-sonnet-4-6" },
+            default: true,
+          },
+        ],
+      }),
+    );
+    const cfg = new Config(cfgPath);
+    const subRegistry = createSubagentRegistry(cfg, {
+      knownTools: [],
+      userAgentsDir: join(dir, "no-u"),
+      projectAgentsDir: join(dir, "no-p"),
+    });
+    let spawnedChildModels = 0;
+    const subTools = createSubagentTools({
+      parent: "Hooman",
+      registry: subRegistry,
+      tools: [],
+      modelNames: ["sonnet"],
+      createModel: () => {
+        spawnedChildModels++;
+        // Each subagent spends 80k output tokens at $15/M = $1.20 (> $1.00 cap)!
+        return new ScriptedTestModel([
+          {
+            text: `subagent-${spawnedChildModels}`,
+            usage: { inputTokens: 0, outputTokens: 80_000 },
+          },
+        ]);
+      },
+      resolveModality: async () => null,
+      resolveMetadata: async () => metadata,
+    });
+    const parallelTool = subTools.find(
+      (t) => t.name === LAUNCH_SUBAGENTS_PARALLEL_TOOL_NAME,
+    )!;
+    const parentAgent = new Agent({
+      model: new ScriptedTestModel([{ text: "parent" }]),
+      appState: { sessionId: "fanout-sess", userId: "declan" },
+      plugins: [
+        createGovernancePlugin({
+          dbPath: fanoutDbPath,
+          dailyBudgetUsd: 1.0,
+          resolveMetadata: () => metadata,
+        }),
+      ],
+      tools: [parallelTool],
+      printer: false,
+    });
+    await parentAgent.initialize();
+
+    const fanoutResult = String(
+      await parallelTool.invoke(
+        {
+          maxConcurrency: 1,
+          tasks: [
+            { kind: "research", query: "Task 1 ($1.20)" },
+            { kind: "research", query: "Task 2 (should halt)" },
+            { kind: "research", query: "Task 3 (should halt)" },
+          ],
+        },
+        { agent: parentAgent } as never,
+      ),
+    );
+    // Task 1 ran and crossed $1.00; Tasks 2 & 3 aborted BEFORE creating/calling child models!
+    expect(spawnedChildModels).toBe(1);
+    expect(fanoutResult).toContain("Task 2 (research) — failed");
+    expect(fanoutResult).toContain("Daily budget cap exceeded");
   });
 
   it("enforces RBAC role matrix, people.json resolution, and child shell secret sanitization", () => {

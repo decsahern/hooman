@@ -676,9 +676,9 @@ export class KnowledgeStore {
     const parsed = KnowledgeRecordInputSchema.parse(input);
     const now = new Date().toISOString();
     const slug = parsed.slug ?? `${parsed.type}:${slugify(parsed.title)}`;
-    const existing = parsed.id
-      ? this.getRecordRaw(parsed.id)
-      : this.getRecordRaw(slug);
+    const existingById = parsed.id ? this.getRecordRaw(parsed.id) : null;
+    const existingBySlug = this.getRecordRaw(slug);
+    const existing = existingById ?? existingBySlug;
 
     let effectiveAuthority: KnowledgeAuthority = parsed.authority;
 
@@ -690,6 +690,11 @@ export class KnowledgeStore {
         );
       }
       const maxAuth = maxAuthorityForViewer(options.viewer);
+      if (!maxAuth && parsed.visibility && parsed.visibility !== "org") {
+        throw new Error(
+          `Access denied: unauthenticated caller cannot set '${parsed.visibility}' ACL visibility.`,
+        );
+      }
       const maxAllowedAuth: KnowledgeAuthority = maxAuth ?? "member";
       const maxAllowedWeight = AUTHORITY_WEIGHTS[maxAllowedAuth];
 
@@ -697,18 +702,31 @@ export class KnowledgeStore {
         effectiveAuthority = maxAllowedAuth;
       }
 
-      if (existing) {
-        if (!canAccessKnowledgeRecord(existing, options.viewer)) {
+      for (const target of [existing, existingBySlug]) {
+        if (!target) {
+          continue;
+        }
+        if (!canAccessKnowledgeRecord(target, options.viewer)) {
           throw new Error(
-            `Access denied: cannot overwrite restricted knowledge record '${existing.slug}'.`,
+            `Access denied: cannot overwrite restricted knowledge record '${target.slug}'.`,
           );
         }
-        if (maxAllowedWeight < existing.authorityWeight) {
+        if (maxAllowedWeight < target.authorityWeight) {
           throw new Error(
-            `Insufficient authority ('${maxAllowedAuth}') to overwrite '${existing.authority}' knowledge record '${existing.slug}'.`,
+            `Insufficient authority ('${maxAllowedAuth}') to overwrite '${target.authority}' knowledge record '${target.slug}'.`,
           );
         }
       }
+    }
+
+    if (
+      existingById &&
+      existingBySlug &&
+      existingBySlug.id !== existingById.id
+    ) {
+      throw new Error(
+        `Cannot assign slug '${slug}' to knowledge record '${existingById.id}': slug is already used by '${existingBySlug.id}'.`,
+      );
     }
 
     const id = existing?.id ?? parsed.id ?? randomUUID();
