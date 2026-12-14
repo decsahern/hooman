@@ -4,19 +4,26 @@
 export { bootstrap } from "./core/index.js";
 export type { AcpMeta, BootstrapMeta, BootstrapMode } from "./core/index.js";
 
-export { Config as HoomanConfig, LlmProvider } from "./core/config.js";
+export {
+  Config as HoomanConfig,
+  LlmProvider,
+  MODEL_TIERS,
+} from "./core/config.js";
 export type {
   BrowserConfig,
   BrowserMode,
   CompactionConfig,
   ConfigData,
   ConfigOptions,
+  DiscoveryConfig,
   LlmConfig,
+  ModelTier,
   NamedLlmConfig,
   NamedProviderConfig,
   PromptsConfig,
   ProviderConfig,
   ResolvedNamedLlmConfig,
+  RoutingConfig,
   SearchConfig,
   ToolsConfig,
 } from "./core/config.js";
@@ -30,17 +37,31 @@ export type { RuntimeConfigSources } from "./core/runtime-config.js";
 
 export {
   attachmentsPath,
+  agentsPath,
   basePath,
   configJsonPath,
+  hooksJsonPath,
   instructionsMdPath,
+  knowledgeDbPath,
+  ledgerDbPath,
+  localAgentsPath,
+  localAllowlistJsonPath,
+  localHooksJsonPath,
+  localOrgPath,
+  localPacksLockPath,
+  localPolicyJsonPath,
+  localSkillsPath,
+  localWorkspaceJsonPath,
+  managedPolicyJsonPath,
   mcpJsonPath,
   mcpOauthJsonPath,
-  localSkillsPath,
   memoryPath,
   offloadedContentPath,
   plansPath,
+  policyJsonPath,
   sessionsPath,
   skillsPath,
+  trustedHooksJsonPath,
 } from "./core/utils/paths.js";
 export {
   currentProjectRoot,
@@ -318,6 +339,7 @@ export {
 
 export {
   LAUNCH_SUBAGENT_TOOL_NAME,
+  LAUNCH_SUBAGENTS_PARALLEL_TOOL_NAME,
   createSubagentTools,
   createSubagentRegistry,
 } from "./core/subagents/index.js";
@@ -334,12 +356,15 @@ export {
   isToolVisible,
   nonAgentModeMcpRejectionMessage,
   planModeWriteEditRejectionMessage,
+  readOnlyModeWriteRejectionMessage,
   requiresExplicitMcpApproval,
   type ToolVisibilityOptions,
 } from "./core/state/tool-approvals.js";
 export {
   Allowlist,
+  deriveToolResources,
   getAllowlist,
+  getProjectAllowlist,
   type AllowlistOptions,
   type AllowlistRule,
 } from "./core/approvals/allowlist.js";
@@ -428,3 +453,10 @@ export type {
   FileToolDisplay,
   StructuredPatchHunk as FileToolDisplayStructuredPatchHunk,
 } from "./core/state/file-tool-display.js";
+
+export * from "./core/knowledge/index.js";
+export * from "./core/policy/index.js";
+export * from "./core/governance/index.js";
+export * from "./core/hooks/index.js";
+export * from "./core/packs/index.js";
+export * from "./core/org/index.js";

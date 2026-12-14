@@ -15,6 +15,7 @@ import { getModeState } from "../state/session-mode.js";
 import {
   getToolVisibilityOptions,
   isToolVisible,
+  readOnlyModeWriteRejectionMessage,
 } from "../state/tool-approvals.js";
 import {
   catalogEntryMatchesTool,
@@ -151,10 +152,18 @@ export class ToolVisibilityIntervention extends InterventionHandler {
         : hasLiveRegistry
           ? registry!.get!(requestedName)
           : event.tool;
+    const effectiveName = resolvedTool?.name ?? requestedName;
+    const readOnlyReject = readOnlyModeWriteRejectionMessage(
+      event.agent,
+      effectiveName,
+      event.toolUse.input,
+    );
+    if (readOnlyReject) {
+      return InterventionActions.deny(readOnlyReject);
+    }
     if (!resolvedTool) {
       return InterventionActions.proceed();
     }
-    const effectiveName = resolvedTool.name ?? requestedName;
     const { mode } = getModeState(event.agent);
     const catalog = this.catalog ?? getAgentMcpToolCatalog(event.agent);
     return isVisibleInMode(

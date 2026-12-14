@@ -2,6 +2,7 @@ import {
   InterventionHandler,
   InterventionActions,
   type BeforeToolCallEvent,
+  type LocalAgent,
   type OnError,
 } from "@strands-agents/sdk";
 import fs from "node:fs/promises";
@@ -19,11 +20,16 @@ import {
   isImplicitlyAllowed,
   nonAgentModeMcpRejectionMessage,
   planModeWriteEditRejectionMessage,
+  readOnlyModeWriteRejectionMessage,
   requiresExplicitMcpApproval,
   SWITCH_MODE_TOOL,
 } from "../state/tool-approvals.js";
 import { isYoloEnabled } from "../state/yolo.js";
-import { getAllowlist } from "./allowlist.js";
+import { getAllowlist, getProjectAllowlist } from "./allowlist.js";
+import {
+  consumePolicyRequiresApproval,
+  markApprovalInterventionAttached,
+} from "../policy/intervention.js";
 
 const INPUT_PREVIEW_LIMIT = 1_024;
 const PLAN_PREVIEW_MAX_BYTES = 8 * 1024;
@@ -223,6 +229,10 @@ export class HoomanToolApprovalIntervention extends InterventionHandler {
     this.onRejected = config.onRejected;
   }
 
+  public observeAgent(agent: LocalAgent): void {
+    markApprovalInterventionAttached(agent);
+  }
+
   public override async beforeToolCall(
     event: BeforeToolCallEvent,
   ): Promise<
@@ -297,6 +307,16 @@ export class HoomanToolApprovalIntervention extends InterventionHandler {
       return InterventionActions.deny(planReject);
     }
 
+    const readOnlyReject = readOnlyModeWriteRejectionMessage(
+      event.agent,
+      effectiveToolName,
+      event.toolUse.input,
+    );
+    if (readOnlyReject) {
+      await this.onRejected?.(request, event, readOnlyReject);
+      return InterventionActions.deny(readOnlyReject);
+    }
+
     const mcpReject = nonAgentModeMcpRejectionMessage(
       event.agent,
       effectiveToolName,
@@ -305,6 +325,17 @@ export class HoomanToolApprovalIntervention extends InterventionHandler {
     if (mcpReject) {
       await this.onRejected?.(request, event, mcpReject);
       return InterventionActions.deny(mcpReject);
+    }
+
+    const policyApprovalReason = consumePolicyRequiresApproval(
+      event.agent,
+      event.toolUse.toolUseId,
+    );
+    if (policyApprovalReason) {
+      request = {
+        ...request,
+        prompt: `${policyApprovalReason}\n${request.prompt}`,
+      };
     }
 
     if (!isSwitchMode && !activeTool && hasLiveRegistry) {
@@ -316,6 +347,7 @@ export class HoomanToolApprovalIntervention extends InterventionHandler {
 
     const forceExplicitApproval =
       isSwitchMode ||
+      Boolean(policyApprovalReason) ||
       requiresExplicitMcpApproval(currentMode, visibilityTarget);
     request = {
       ...request,
@@ -328,7 +360,8 @@ export class HoomanToolApprovalIntervention extends InterventionHandler {
         (nameMatchesActiveTool &&
           (INTERNAL_ALWAYS_ALLOWED.has(toolName) ||
             isImplicitlyAllowed(toolName, event.toolUse.input, currentMode) ||
-            getAllowlist().isAllowed(toolName, event.toolUse.input))))
+            getAllowlist().isAllowed(toolName, event.toolUse.input) ||
+            getProjectAllowlist().isAllowed(toolName, event.toolUse.input))))
     ) {
       await this.onApproved?.(request, event, "auto");
       return InterventionActions.proceed();

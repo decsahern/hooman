@@ -73,6 +73,7 @@ import {
   withReasoningEffort,
 } from "./core/utils/reasoning-effort.js";
 import type { SessionConfig } from "./core/session-config.js";
+import { registerHarnessCommands } from "./cli/harness-commands.js";
 
 async function readPackageMeta(): Promise<{
   name: string;
@@ -852,6 +853,8 @@ program
     redirectLogs();
     await runAcpStdio();
   });
+
+registerHarnessCommands(program, { finalizeExit, redirectLogs });
 
 // Default Strands SDK logger for every command (warn+ on stderr); the
 // commands above additionally re-route or silence global `console` output

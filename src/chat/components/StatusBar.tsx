@@ -74,7 +74,11 @@ function sessionModeValueColor(mode: string): string | undefined {
   if (normalized === "plan") {
     return theme.warning;
   }
-  if (normalized === "ask") {
+  if (
+    normalized === "ask" ||
+    normalized === "review" ||
+    normalized === "report-only"
+  ) {
     return theme.primary;
   }
   if (normalized === "design") {

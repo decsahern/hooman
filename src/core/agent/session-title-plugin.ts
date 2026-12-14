@@ -1,3 +1,4 @@
+import type { BaseModelConfig, Model } from "@strands-agents/sdk";
 import {
   AfterInvocationEvent,
   HookOrder,
@@ -35,6 +36,8 @@ export function createSessionTitlePlugin(
   options: {
     onTitle?: SessionTitleCallback;
     timeoutMs?: number;
+    /** Optional model resolver (e.g. `config.routing.fast`) so titling avoids flagship spend. */
+    resolveModel?: () => Model<BaseModelConfig> | undefined;
   } = {},
 ): Plugin {
   return {
@@ -62,7 +65,8 @@ export function createSessionTitlePlugin(
         if (!text) {
           return;
         }
-        pending = generateSessionTitle(event.agent.model, text, {
+        const titleModel = options.resolveModel?.() ?? event.agent.model;
+        pending = generateSessionTitle(titleModel, text, {
           timeoutMs: options.timeoutMs,
         });
       });

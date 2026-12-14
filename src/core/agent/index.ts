@@ -42,6 +42,7 @@ import {
   createWebSearchTools,
   createMcpDiscoveryTools,
 } from "../tools/index.js";
+import { createKnowledgeTools } from "../knowledge/index.js";
 import { createShellTools } from "../shell/index.js";
 import { createSessionModePromptPlugin } from "./session-mode-plugin.js";
 import {
@@ -51,6 +52,9 @@ import {
 } from "../skills/index.js";
 import { createPromptCachePlugin } from "./prompt-cache-plugin.js";
 import { GitignoreGuardIntervention } from "./gitignore-guard-intervention.js";
+import { createPolicyIntervention } from "../policy/index.js";
+import { createHooksInterventions, createHooksPlugin } from "../hooks/index.js";
+import { createGovernancePlugin } from "../governance/index.js";
 import {
   createSessionTitlePlugin,
   type SessionTitleCallback,
@@ -93,6 +97,7 @@ type ToolRegistryContext = {
   ) => Promise<ResolvedLlmInputModality | null | undefined>;
   resolveMetadata: (name?: string) => Promise<ResolvedLlmMetadata | null>;
   manager: McpManager;
+  interventions?: readonly InterventionHandler[];
 };
 
 function createTools({
@@ -102,6 +107,7 @@ function createTools({
   resolveModality,
   resolveMetadata,
   manager,
+  interventions,
 }: ToolRegistryContext): {
   tools: Tool[];
   catalog: McpToolCatalog;
@@ -119,6 +125,7 @@ function createTools({
     ...createDesignPreviewTools(),
     ...createExportTools(),
     ...createThinkingTools(),
+    ...createKnowledgeTools(),
     createSwitchModeTool(),
   ];
 
@@ -151,8 +158,10 @@ function createTools({
       tools,
       modelNames: config.llms.map((entry) => entry.name),
       createModel,
+      resolveTierModel: (tier) => config.resolveModelTier(tier),
       resolveModality,
       resolveMetadata,
+      interventions,
     });
     tools.push(...subagentTools);
   }
@@ -253,14 +262,21 @@ export async function create(
     const metadata = await resolveLiveMetadata(name);
     return metadata?.modality;
   }
-  const ctx = createContext(sessionId, config.compaction);
+  const extractionTierName =
+    config.resolveModelTier("extraction") ?? config.resolveModelTier("fast");
+  const extractionModel = extractionTierName
+    ? createLiveModel(extractionTierName)
+    : undefined;
+  const ctx = createContext(sessionId, config.compaction, extractionModel);
   const {
     plugins: contextPlugins = [],
     contextManager,
     sessionManager,
     ...agentContext
   } = ctx;
-  const skillsPlugin = createAgentSkillsPlugin();
+  const skillsPlugin = createAgentSkillsPlugin({
+    projectSkillPaths: config.discovery.skillPaths,
+  });
   const sessionModePlugin = createSessionModePromptPlugin();
   // Insert prompt-cache breakpoints for providers that require them (Anthropic,
   // Bedrock). `config.llm` is read per call so runtime model switches apply.
@@ -271,6 +287,10 @@ export async function create(
   // session manager's snapshot save persists them).
   const sessionTitlePlugin = createSessionTitlePlugin({
     onTitle: meta.onSessionTitle,
+    resolveModel: () => {
+      const fast = config.resolveModelTier("fast");
+      return fast ? createLiveModel(fast) : undefined;
+    },
   });
 
   async function buildBaseSystemPrompt(): Promise<string> {
@@ -290,6 +310,7 @@ export async function create(
     resolveModality: (name) => resolveLiveModality(name),
     resolveMetadata: (name) => resolveLiveMetadata(name),
     manager: mcp.manager,
+    interventions: meta.interventions,
   });
 
   const agent = new Agent({
@@ -308,6 +329,10 @@ export async function create(
       promptCachePlugin,
       sessionTitlePlugin,
       createToolVisibilityPlugin(catalog),
+      createHooksPlugin(),
+      createGovernancePlugin({
+        resolveMetadata: () => resolveLiveMetadata(),
+      }),
       ...contextPlugins,
     ],
     // Interventions run in order and a deny short-circuits the rest, so the
@@ -315,6 +340,8 @@ export async function create(
     interventions: [
       new ToolVisibilityIntervention(catalog),
       new GitignoreGuardIntervention(),
+      createPolicyIntervention(),
+      ...createHooksInterventions(),
       ...(meta.interventions ?? []),
     ],
     tools,
@@ -379,6 +406,7 @@ function applyContextWindow(
 export function createContext(
   sessionId: string | undefined,
   compaction: CompactionConfig,
+  extractionModel?: ReturnType<ModelProvider["create"]>,
 ): {
   plugins: Plugin[];
   contextManager: ContextManager;
@@ -392,7 +420,7 @@ export function createContext(
     archive: { storage: new LocalFileStorage(offloadedContentPath()) },
   });
   const storage = new FlatFileStorage(sessionsPath());
-  const memoryManager = createMemoryManager();
+  const memoryManager = createMemoryManager(extractionModel);
 
   if (!sessionId) {
     return {
@@ -415,7 +443,9 @@ export function createContext(
   };
 }
 
-function createMemoryManager() {
+function createMemoryManager(
+  extractionModel?: ReturnType<ModelProvider["create"]>,
+) {
   const store = new FileMemoryStore({
     baseDir: memoryPath(),
     name: MEMORY_STORE_NAME,
@@ -425,7 +455,9 @@ function createMemoryManager() {
     writable: true,
     extraction: {
       trigger: new IntervalTrigger({ turns: MEMORY_EXTRACTION_TURNS }),
-      extractor: new ToolBasedModelExtractor(),
+      extractor: new ToolBasedModelExtractor(
+        extractionModel ? { model: extractionModel } : undefined,
+      ),
     },
   });
 
