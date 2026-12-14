@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { stderr } from "node:process";
 import type {
@@ -18,13 +19,29 @@ import {
   isLedgerEnabled,
   resolveDailyBudgetUsd,
 } from "../core/governance/index.js";
+import { KnowledgeStore } from "../core/knowledge/index.js";
 import { HOOMAN_CHANNEL } from "../core/mcp/index.js";
 import type {
   ChannelMessage,
   ChannelSubscription,
   Manager as McpManager,
 } from "../core/mcp/index.js";
+import {
+  createKnowledgeStoreSink,
+  harvestMcpSources,
+  loadMcpSyncSources,
+  syncSourcesJsonPath,
+  syncStateJsonPath,
+  type McpToolCaller,
+} from "../core/sync/index.js";
 import { knowledgeDbPath } from "../core/utils/paths.js";
+import {
+  decideApprovalAndResume,
+  loadWorkflows,
+  runWorkflow,
+  workflowsDbPath as defaultWorkflowsDbPath,
+  type WorkflowExecutorDeps,
+} from "../core/workflows/index.js";
 import type { AcpDaemonClient } from "./acp-client.js";
 import { attachmentPathsToAcpBlocks } from "./attachments.js";
 import {
@@ -106,6 +123,14 @@ export type DaemonWebhookOptions = {
   enabled?: boolean;
 };
 
+export type DaemonMcpSyncOptions = {
+  enabled?: boolean;
+  intervalMs?: number;
+  runImmediately?: boolean;
+  knowledgeDb?: string;
+  callTool?: McpToolCaller;
+};
+
 export type DaemonRuntimeHandle = {
   profiles: readonly DaemonProfile[];
   webhookAddress?: { host: string; port: number };
@@ -133,8 +158,18 @@ export type RunDaemonOptions = {
   profilesDir?: string;
   /** Optional SQLite path override for `ExecutionLedger` budget enforcement. */
   ledgerDbPath?: string;
-  /** Pluggable interactive approval decision handler for Slack `@river` `[Approve]` / `[Reject]` cards (Slice 3 `ApprovalInbox`). */
-  approvalDecider?: SlackApprovalDecisionHandler;
+  /** Optional SQLite path override for durable `WorkflowStore` / `ApprovalInbox`. */
+  workflowsDbPath?: string;
+  /** Optional executor overrides for scheduled workflow crons and resumed approval runs. */
+  workflowDeps?: Omit<WorkflowExecutorDeps, "store" | "cwd" | "dbPath">;
+  /** Automatically schedule discovered `.hooman/workflows/*` carrying `scheduleCron` (default `true`). */
+  enableWorkflowCrons?: boolean;
+  /** Include `~/.hooman/workflows` when discovering scheduled workflow crons (default `true`). */
+  includeUserWorkflows?: boolean;
+  /** Optional background MCP sync harvester settings (`.hooman/sync-sources.json`). */
+  mcpSync?: DaemonMcpSyncOptions;
+  /** Pluggable interactive approval decision handler for Slack `@river` `[Approve]` / `[Reject]` cards (defaults to Slice 3 SQLite `ApprovalInbox` + `resumeWorkflowRun`; pass `null` to disable). */
+  approvalDecider?: SlackApprovalDecisionHandler | null;
   /** Pluggable external cron jobs (e.g. Slice 3 workflow `scheduleCron` entries). */
   extraCronJobs?: readonly DaemonExtraCronJob[];
   /** Pluggable background periodic loops (e.g. Slice 2 `harvestMcpSources`). */
@@ -341,6 +376,151 @@ function formatWebhookPrompt(
 type TurnOutcome =
   | { ok: true; acpSessionId: string; replyText: string }
   | { ok: false; skipped?: boolean; error?: string };
+
+/**
+ * Builds the default Slack `@river` interactive `[Approve]` / `[Reject]` handler
+ * backed by Slice 3's SQLite `ApprovalInbox` and `resumeWorkflowRun()`.
+ */
+export function createDefaultDaemonApprovalDecider(params: {
+  cwd: string;
+  workflowsDbPath?: string;
+  ledgerDbPath?: string;
+  workflowDeps?: Omit<WorkflowExecutorDeps, "store" | "cwd" | "dbPath">;
+  debug?: (text: string) => void;
+}): SlackApprovalDecisionHandler {
+  const wfDbPath = params.workflowsDbPath ?? defaultWorkflowsDbPath(params.cwd);
+  return async (input) => {
+    if (wfDbPath !== ":memory:" && !existsSync(wfDbPath)) {
+      return {
+        ok: false,
+        found: false,
+        error: `Approval item "${input.approvalId}" was not found or was already decided.`,
+      };
+    }
+    const { approval, run } = await decideApprovalAndResume(
+      input.approvalId,
+      input.decision,
+      {
+        ...params.workflowDeps,
+        cwd: params.cwd,
+        dbPath: wfDbPath,
+        ...(params.ledgerDbPath ? { ledgerDbPath: params.ledgerDbPath } : {}),
+        decidedBy: input.decidedBy,
+        decisionNote: input.note,
+        actor: input.actor,
+      },
+    );
+    if (!approval) {
+      return {
+        ok: false,
+        found: false,
+        error: `Approval item "${input.approvalId}" was not found or was already decided.`,
+      };
+    }
+    if (run) {
+      params.debug?.(
+        `resumed workflow [${run.workflowId}] after Slack ${input.decision} by ${input.actor} -> status=${run.status}`,
+      );
+    }
+    const verb = input.approved ? "Approved" : "Rejected";
+    const runSuffix = run ? ` — workflow "${run.name}" ${run.status}.` : ".";
+    return {
+      ok: true,
+      found: true,
+      title: approval.title,
+      status: approval.status === "rejected" ? "rejected" : "approved",
+      summary: `${verb} by ${input.actor}${runSuffix}`,
+      text: `${verb} "${approval.title}" (${input.actor})${runSuffix}`,
+    };
+  };
+}
+
+/**
+ * Discovers workflows with `scheduleCron` and wraps them as daemon cron jobs.
+ */
+export function createWorkflowScheduleCronJobs(params: {
+  cwd: string;
+  workflowsDbPath?: string;
+  ledgerDbPath?: string;
+  includeUser?: boolean;
+  workflowDeps?: Omit<WorkflowExecutorDeps, "store" | "cwd" | "dbPath">;
+  debug?: (text: string) => void;
+}): DaemonExtraCronJob[] {
+  const wfDbPath = params.workflowsDbPath ?? defaultWorkflowsDbPath(params.cwd);
+  const discovered = loadWorkflows({
+    cwd: params.cwd,
+    includeUser: params.includeUser ?? true,
+  });
+  const jobs: DaemonExtraCronJob[] = [];
+  for (const wf of discovered) {
+    const schedule = wf.scheduleCron?.trim();
+    if (!schedule) {
+      continue;
+    }
+    jobs.push({
+      id: `workflow:${wf.id}`,
+      schedule,
+      onFire: async ({ cwd: fireCwd }) => {
+        const result = await runWorkflow(wf.definition, {
+          ...params.workflowDeps,
+          cwd: fireCwd,
+          workflowId: wf.id,
+          dbPath: wfDbPath,
+          ...(params.ledgerDbPath ? { ledgerDbPath: params.ledgerDbPath } : {}),
+          actor: `cron:workflow:${wf.id}`,
+        });
+        params.debug?.(
+          `scheduled workflow [${wf.id}] completed with status=${result.status} (runId=${result.runId})`,
+        );
+      },
+    });
+  }
+  return jobs;
+}
+
+/**
+ * Builds a periodic background hook for Slice 2's declarative MCP harvester.
+ */
+export function createMcpHarvestPeriodicHook(
+  options?: DaemonMcpSyncOptions,
+): DaemonPeriodicHook {
+  const intervalMs = Math.max(250, options?.intervalMs ?? 15 * 60_000);
+  return {
+    id: "mcp-sync-harvest",
+    intervalMs,
+    runImmediately: options?.runImmediately ?? false,
+    enabled: options?.enabled ?? true,
+    run: async ({ cwd, manager, debug }) => {
+      if (!existsSync(syncSourcesJsonPath(cwd))) {
+        return;
+      }
+      const config = loadMcpSyncSources(cwd);
+      const enabledSources = config.sources.filter((s) => s.enabled !== false);
+      if (enabledSources.length === 0) {
+        return;
+      }
+      const store = new KnowledgeStore(
+        options?.knowledgeDb ?? knowledgeDbPath("project", cwd),
+      );
+      try {
+        const summary = await harvestMcpSources({
+          cwd,
+          sources: config.sources,
+          sink: createKnowledgeStoreSink(store),
+          statePath: syncStateJsonPath(cwd),
+          ...(options?.callTool
+            ? { callTool: options.callTool }
+            : { mcpManager: manager }),
+        });
+        debug(
+          `mcp sync harvested ${summary.totalItemsSynced} item(s) across ${summary.succeededSources}/${summary.totalSources} source(s)`,
+        );
+      } finally {
+        store.close();
+      }
+    },
+  };
+}
 
 export async function main(options: RunDaemonOptions): Promise<void> {
   const dashboard = options.dashboard;
@@ -673,6 +853,34 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     },
   );
 
+  if (options.enableWorkflowCrons !== false) {
+    const workflowCronJobs = createWorkflowScheduleCronJobs({
+      cwd: options.cwd,
+      ...(options.workflowsDbPath
+        ? { workflowsDbPath: options.workflowsDbPath }
+        : {}),
+      ...(options.ledgerDbPath ? { ledgerDbPath: options.ledgerDbPath } : {}),
+      includeUser: options.includeUserWorkflows ?? true,
+      ...(options.workflowDeps ? { workflowDeps: options.workflowDeps } : {}),
+      debug,
+    });
+    for (const wfJob of workflowCronJobs) {
+      cronScheduler.registerJob({
+        id: wfJob.id,
+        schedule: wfJob.schedule,
+        enabled: true,
+        onFire: async (firedAt) => {
+          await wfJob.onFire?.({
+            id: wfJob.id,
+            schedule: wfJob.schedule,
+            firedAt,
+            cwd: options.cwd,
+          });
+        },
+      });
+    }
+  }
+
   for (const extraJob of options.extraCronJobs ?? []) {
     if (extraJob.enabled === false) {
       continue;
@@ -836,6 +1044,23 @@ export async function main(options: RunDaemonOptions): Promise<void> {
           ? parsedEnvPort
           : 4174;
 
+    const effectiveApprovalDecider: SlackApprovalDecisionHandler | undefined =
+      options.approvalDecider === undefined
+        ? createDefaultDaemonApprovalDecider({
+            cwd: options.cwd,
+            ...(options.workflowsDbPath
+              ? { workflowsDbPath: options.workflowsDbPath }
+              : {}),
+            ...(options.ledgerDbPath
+              ? { ledgerDbPath: options.ledgerDbPath }
+              : {}),
+            ...(options.workflowDeps
+              ? { workflowDeps: options.workflowDeps }
+              : {}),
+            debug,
+          })
+        : (options.approvalDecider ?? undefined);
+
     slackRiverServer = createSlackRiverServer({
       host: slackHost,
       port: slackPort,
@@ -874,8 +1099,8 @@ export async function main(options: RunDaemonOptions): Promise<void> {
         }
         return outcome.replyText;
       },
-      ...(options.approvalDecider
-        ? { onApprovalDecision: options.approvalDecider }
+      ...(effectiveApprovalDecider
+        ? { onApprovalDecision: effectiveApprovalDecider }
         : {}),
       onError: (err) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -888,12 +1113,42 @@ export async function main(options: RunDaemonOptions): Promise<void> {
     );
   }
 
-  // 5. Pluggable periodic hooks (e.g. Slice 2 MCP harvester background sync)
+  // 5. Pluggable periodic hooks (including Slice 2 MCP harvester background sync)
   const periodicTimers: NodeJS.Timeout[] = [];
   const periodicInFlight = new Set<Promise<void>>();
   let stopping = false;
 
-  for (const hook of options.periodicHooks ?? []) {
+  const rawEnvSyncInterval = process.env.HOOMAN_DAEMON_SYNC_INTERVAL_MS?.trim();
+  const parsedEnvSyncInterval = rawEnvSyncInterval
+    ? Number.parseInt(rawEnvSyncInterval, 10)
+    : undefined;
+  const envSyncIntervalMs =
+    parsedEnvSyncInterval !== undefined &&
+    Number.isFinite(parsedEnvSyncInterval) &&
+    parsedEnvSyncInterval > 0
+      ? parsedEnvSyncInterval
+      : undefined;
+
+  const effectivePeriodicHooks: DaemonPeriodicHook[] = [
+    ...(options.periodicHooks ?? []),
+  ];
+  if (
+    options.mcpSync?.enabled !== false &&
+    !effectivePeriodicHooks.some((h) => h.id === "mcp-sync-harvest") &&
+    (options.mcpSync !== undefined ||
+      envSyncIntervalMs !== undefined ||
+      existsSync(syncSourcesJsonPath(options.cwd)))
+  ) {
+    effectivePeriodicHooks.push(
+      createMcpHarvestPeriodicHook({
+        ...options.mcpSync,
+        intervalMs:
+          options.mcpSync?.intervalMs ?? envSyncIntervalMs ?? 15 * 60_000,
+      }),
+    );
+  }
+
+  for (const hook of effectivePeriodicHooks) {
     if (hook.enabled === false) {
       continue;
     }

@@ -22,6 +22,7 @@ export {
 } from "./auth.js";
 export {
   createControlPlaneServer,
+  createDefaultControlPlaneAdapters,
   type ApprovalControlAdapter,
   type ApprovalDecideInput,
   type ControlPlaneApprovalItem,
@@ -32,6 +33,7 @@ export {
   type ControlPlaneSyncHarvestResult,
   type ControlPlaneWorkflowRunSummary,
   type ControlPlaneWorkflowSummary,
+  type DefaultControlPlaneAdaptersOptions,
   type SyncControlAdapter,
   type WorkflowControlAdapter,
 } from "./server.js";

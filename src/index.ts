@@ -460,3 +460,7 @@ export * from "./core/governance/index.js";
 export * from "./core/hooks/index.js";
 export * from "./core/packs/index.js";
 export * from "./core/org/index.js";
+export * from "./core/sync/index.js";
+export * from "./core/workflows/index.js";
+export * from "./core/kpi/index.js";
+export * from "./control-plane/index.js";

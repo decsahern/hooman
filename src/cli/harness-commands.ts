@@ -23,6 +23,9 @@ import {
   localHooksJsonPath,
   localPolicyJsonPath,
 } from "../core/utils/paths.js";
+import { registerControlPlaneCommands } from "./control-plane-commands.js";
+import { registerSyncCommands } from "./sync-commands.js";
+import { registerWorkflowCommands } from "./workflow-commands.js";
 
 export type CliCommandHost = {
   finalizeExit: (code: number) => void;
@@ -474,4 +477,9 @@ export function registerHarnessCommands(
       }
       finalizeExit(decision.decision === "deny" ? 1 : 0);
     });
+
+  // --- Slices 2, 3, and 5 modular CLI commands ---
+  registerSyncCommands(program, host);
+  registerWorkflowCommands(program, host);
+  registerControlPlaneCommands(program, host);
 }

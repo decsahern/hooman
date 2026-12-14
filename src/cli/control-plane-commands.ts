@@ -108,6 +108,8 @@ export function registerControlPlaneCommands(
         const { openExternalBrowser } =
           await import("../core/utils/browser.js");
 
+        // `createControlPlaneServer` wires live SQLite ApprovalInbox/WorkflowStore
+        // and MCP harvester adapters (+ SSE broadcasts) automatically unless overridden.
         const extraAdapters = adaptersFactory ? adaptersFactory(cwd) : {};
         const srv = createControlPlaneServer({
           cwd,

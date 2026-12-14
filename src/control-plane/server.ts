@@ -10,6 +10,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import {
   BudgetCircuitBreaker,
   ExecutionLedger,
+  isLedgerEnabled,
   type LedgerEventRow,
 } from "../core/governance/index.js";
 import {
@@ -31,12 +32,35 @@ import {
   type KpiDirection,
   type KpiPointInput,
 } from "../core/kpi/index.js";
+import { createMcpManager } from "../core/mcp/index.js";
 import {
   checkPackFreshness,
   listInstalledPacks,
   verifyInstalledPacks,
 } from "../core/packs/index.js";
+import { createRuntimeMcpConfig } from "../core/runtime-config.js";
+import {
+  createKnowledgeStoreSink,
+  harvestMcpSources,
+  loadMcpSyncSources,
+  loadSyncState,
+  syncStateJsonPath,
+  type McpServerToolManager,
+  type McpToolCaller,
+  type SyncKnowledgeSink,
+} from "../core/sync/index.js";
 import { knowledgeDbPath, ledgerDbPath } from "../core/utils/paths.js";
+import {
+  ApprovalInbox,
+  WorkflowStore,
+  decideApprovalAndResume,
+  findWorkflow,
+  loadWorkflows,
+  runWorkflow,
+  workflowsDbPath,
+  type ApprovalItem,
+  type WorkflowExecutorDeps,
+} from "../core/workflows/index.js";
 import {
   authorizeRequestPrincipal,
   createControlPlaneAuth,
@@ -182,6 +206,7 @@ export type ControlPlaneServerOptions = {
   knowledgeDb?: string;
   ledgerDb?: string;
   kpiDb?: string;
+  workflowsDb?: string;
   dailyBudgetUsd?: number;
   /** Explicit admin token; defaults to `HOOMAN_CONTROL_PLANE_TOKEN` or a random 256-bit boot token. */
   authToken?: string;
@@ -191,12 +216,18 @@ export type ControlPlaneServerOptions = {
   trustProxyHeaders?: boolean;
   /** Optional secret for signing `HttpOnly; SameSite=Strict` session cookies. */
   sessionSecret?: string;
-  /** Pluggable Slice 3 approval inbox adapter. */
-  approvalAdapter?: ApprovalControlAdapter;
-  /** Pluggable Slice 3 workflow engine adapter. */
-  workflowAdapter?: WorkflowControlAdapter;
-  /** Pluggable Slice 2 MCP sync harvester adapter. */
-  syncAdapter?: SyncControlAdapter;
+  /** Optional executor overrides for the default Slice 3 SQLite workflow/approval adapters. */
+  workflowDeps?: Omit<WorkflowExecutorDeps, "store" | "cwd" | "dbPath">;
+  /** Optional MCP tool caller override for the default Slice 2 MCP sync harvester adapter. */
+  syncCallTool?: McpToolCaller;
+  /** Optional MCP manager override for the default Slice 2 MCP sync harvester adapter. */
+  syncMcpManager?: McpServerToolManager;
+  /** Pluggable Slice 3 approval inbox adapter (defaults to live SQLite `ApprovalInbox`; pass `null` to disable). */
+  approvalAdapter?: ApprovalControlAdapter | null;
+  /** Pluggable Slice 3 workflow engine adapter (defaults to live SQLite `WorkflowStore` + `WorkflowRunner`; pass `null` to disable). */
+  workflowAdapter?: WorkflowControlAdapter | null;
+  /** Pluggable Slice 2 MCP sync harvester adapter (defaults to live `harvestMcpSources`; pass `null` to disable). */
+  syncAdapter?: SyncControlAdapter | null;
 };
 
 export type ControlPlaneServer = {
@@ -369,6 +400,326 @@ type SseClient = {
   principal: AuthPrincipal;
 };
 
+export type DefaultControlPlaneAdaptersOptions = {
+  cwd?: string;
+  knowledgeDb?: string;
+  ledgerDb?: string;
+  workflowsDb?: string;
+  workflowDeps?: Omit<WorkflowExecutorDeps, "store" | "cwd" | "dbPath">;
+  syncCallTool?: McpToolCaller;
+  syncMcpManager?: McpServerToolManager;
+  onEvent?: (event: ControlPlaneEvent) => void;
+  onApproval?: (
+    type: "approval.created" | "approval.decided",
+    approval: ControlPlaneApprovalItem,
+  ) => void;
+};
+
+function toControlPlaneApprovalItem(
+  item: ApprovalItem,
+): ControlPlaneApprovalItem {
+  return {
+    id: item.id,
+    status: item.status,
+    title: item.title,
+    prompt: item.prompt,
+    source: item.source,
+    ...(item.runId ? { runId: item.runId } : {}),
+    ...(item.stepId ? { stepId: item.stepId } : {}),
+    ...(item.toolName ? { toolName: item.toolName } : {}),
+    ...(item.payload ? { payload: item.payload } : {}),
+    ...(item.decidedBy ? { decidedBy: item.decidedBy } : {}),
+    ...(item.decisionNote !== undefined
+      ? { decisionNote: item.decisionNote }
+      : {}),
+    createdAt: item.createdAt,
+    ...(item.decidedAt ? { decidedAt: item.decidedAt } : {}),
+  };
+}
+
+function coerceWorkflowVars(
+  rawVars?: Record<string, unknown>,
+): Record<string, string> | undefined {
+  if (!rawVars) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(rawVars)) {
+    if (val === undefined || val === null) {
+      continue;
+    }
+    out[key] =
+      typeof val === "string"
+        ? val
+        : typeof val === "number" || typeof val === "boolean"
+          ? String(val)
+          : JSON.stringify(val);
+  }
+  return out;
+}
+
+/**
+ * Builds live cross-slice Control Plane adapters backed by Slice 3's SQLite
+ * `ApprovalInbox` + `WorkflowStore` + `WorkflowRunner` and Slice 2's
+ * declarative `harvestMcpSources` harvester.
+ */
+export function createDefaultControlPlaneAdapters(
+  opts: DefaultControlPlaneAdaptersOptions = {},
+): {
+  approvalAdapter: ApprovalControlAdapter;
+  workflowAdapter: WorkflowControlAdapter;
+  syncAdapter: SyncControlAdapter;
+} {
+  const cwd = opts.cwd ?? process.cwd();
+  const kPath = opts.knowledgeDb ?? knowledgeDbPath("project", cwd);
+  const lPath = opts.ledgerDb ?? ledgerDbPath();
+  const wfPath = opts.workflowsDb ?? workflowsDbPath(cwd);
+
+  const approvalAdapter: ApprovalControlAdapter = {
+    list: (listOpts) => {
+      if (wfPath !== ":memory:" && !existsSync(wfPath)) {
+        return [];
+      }
+      const inbox = new ApprovalInbox({
+        dbPath: wfPath,
+        cwd,
+        ledgerDbPath: lPath,
+      });
+      try {
+        return inbox
+          .list({
+            ...(listOpts?.status ? { status: listOpts.status } : {}),
+            ...(listOpts?.limit !== undefined ? { limit: listOpts.limit } : {}),
+          })
+          .map(toControlPlaneApprovalItem);
+      } finally {
+        inbox.close();
+      }
+    },
+    decide: async (input) => {
+      if (wfPath !== ":memory:" && !existsSync(wfPath)) {
+        return null;
+      }
+      const { approval, run } = await decideApprovalAndResume(
+        input.approvalId,
+        input.decision,
+        {
+          ...opts.workflowDeps,
+          cwd,
+          dbPath: wfPath,
+          ledgerDbPath: lPath,
+          decidedBy: input.decidedBy,
+          ...(input.note ? { decisionNote: input.note } : {}),
+          actor: input.decidedBy,
+        },
+      );
+      if (!approval) {
+        return null;
+      }
+      if (run) {
+        opts.onEvent?.({
+          type: "workflow.resumed",
+          workflowId: run.workflowId,
+          runId: run.runId,
+          status: run.status,
+          ok: run.ok,
+        });
+        if (run.status === "awaiting_approval" && run.pendingApprovalId) {
+          const inbox = new ApprovalInbox({
+            dbPath: wfPath,
+            cwd,
+            ledgerDbPath: lPath,
+          });
+          try {
+            const nextPending = inbox.get(run.pendingApprovalId);
+            if (nextPending) {
+              opts.onApproval?.(
+                "approval.created",
+                toControlPlaneApprovalItem(nextPending),
+              );
+            }
+          } finally {
+            inbox.close();
+          }
+        }
+      }
+      return toControlPlaneApprovalItem(approval);
+    },
+  };
+
+  const workflowAdapter: WorkflowControlAdapter = {
+    listWorkflows: () =>
+      loadWorkflows({ cwd }).map((item) => ({
+        id: item.id,
+        name: item.definition.name,
+        ...(item.definition.description
+          ? { description: item.definition.description }
+          : {}),
+        stepCount: item.definition.steps.length,
+        ...(item.scheduleCron ? { scheduleCron: item.scheduleCron } : {}),
+        sourcePath: item.filePath,
+      })),
+    listRuns: (runOpts) => {
+      if (wfPath !== ":memory:" && !existsSync(wfPath)) {
+        return [];
+      }
+      const store = new WorkflowStore({
+        dbPath: wfPath,
+        cwd,
+        ledgerDbPath: lPath,
+      });
+      try {
+        return store.listRuns({ limit: runOpts?.limit ?? 25 }).map((r) => ({
+          id: r.id,
+          workflowId: r.workflowId,
+          status: r.status,
+          startedAt: r.createdAt,
+          updatedAt: r.updatedAt,
+          ...(r.completedAt ? { completedAt: r.completedAt } : {}),
+          ...(r.error ? { error: r.error } : {}),
+        }));
+      } finally {
+        store.close();
+      }
+    },
+    runWorkflow: async (input) => {
+      const found = findWorkflow(input.workflowId, { cwd });
+      if (!found) {
+        throw new BodyParseError(
+          404,
+          `Workflow "${input.workflowId}" not found.`,
+        );
+      }
+      const vars = coerceWorkflowVars(input.vars);
+      const store = new WorkflowStore({
+        dbPath: wfPath,
+        cwd,
+        ledgerDbPath: lPath,
+      });
+      try {
+        const result = await runWorkflow(found.definition, {
+          ...opts.workflowDeps,
+          cwd,
+          workflowId: found.id,
+          store,
+          ledgerDbPath: lPath,
+          actor: input.triggeredBy,
+          ...(vars ? { vars } : {}),
+        });
+        if (result.status === "awaiting_approval" && result.pendingApprovalId) {
+          const pending = store.approvals.get(result.pendingApprovalId);
+          if (pending) {
+            opts.onApproval?.(
+              "approval.created",
+              toControlPlaneApprovalItem(pending),
+            );
+          }
+        }
+        const record = store.getRun(result.runId);
+        return {
+          id: result.runId,
+          workflowId: result.workflowId,
+          status: result.status,
+          ...(record?.createdAt ? { startedAt: record.createdAt } : {}),
+          ...(record?.updatedAt ? { updatedAt: record.updatedAt } : {}),
+          ...(record?.completedAt ? { completedAt: record.completedAt } : {}),
+          ...(result.error ? { error: result.error } : {}),
+          output: {
+            ok: result.ok,
+            ...(result.pendingApprovalId
+              ? { pendingApprovalId: result.pendingApprovalId }
+              : {}),
+            steps: result.steps,
+            artifacts: result.artifacts,
+          },
+        };
+      } finally {
+        store.close();
+      }
+    },
+  };
+
+  const syncAdapter: SyncControlAdapter = {
+    harvest: async (input) => {
+      const dryRun = Boolean(input?.dryRun);
+      const sourceId = input?.sourceId?.trim() || undefined;
+      const config = loadMcpSyncSources(cwd);
+      const matching = config.sources.filter(
+        (src) => src.enabled !== false && (!sourceId || src.id === sourceId),
+      );
+      if (matching.length === 0) {
+        return {
+          ok: true,
+          harvestedCount: 0,
+          linkedCount: 0,
+          sources: [],
+          syncedAt: new Date().toISOString(),
+        };
+      }
+
+      let kStore: KnowledgeStore | undefined;
+      let ownedManager:
+        | (McpServerToolManager & { disconnect?: () => Promise<void> })
+        | undefined;
+      try {
+        const sink: SyncKnowledgeSink = dryRun
+          ? { upsertRecord: () => undefined }
+          : (() => {
+              kStore = new KnowledgeStore(kPath);
+              return createKnowledgeStoreSink(kStore);
+            })();
+
+        if (!opts.syncCallTool && !opts.syncMcpManager) {
+          ownedManager = createMcpManager(createRuntimeMcpConfig(cwd));
+        }
+        const summary = await harvestMcpSources({
+          cwd,
+          sources: config.sources,
+          sink,
+          statePath: syncStateJsonPath(cwd),
+          ...(sourceId ? { sourceIds: [sourceId] } : {}),
+          dryRun,
+          ...(opts.syncCallTool
+            ? { callTool: opts.syncCallTool }
+            : { mcpManager: (opts.syncMcpManager ?? ownedManager)! }),
+        });
+
+        return {
+          ok: summary.failedSources === 0,
+          harvestedCount: summary.totalItemsSynced,
+          linkedCount: summary.totalLinksCreated,
+          sources: summary.results.map((r) => ({
+            sourceId: r.sourceId,
+            ok: r.ok,
+            upserted: r.itemsSynced,
+            ...(r.error ? { error: r.error } : {}),
+          })),
+          syncedAt: summary.harvestedAt,
+        };
+      } finally {
+        kStore?.close();
+        if (ownedManager?.disconnect) {
+          await ownedManager.disconnect().catch(() => undefined);
+        }
+      }
+    },
+    status: () => {
+      const config = loadMcpSyncSources(cwd);
+      const state = loadSyncState(syncStateJsonPath(cwd), cwd);
+      return {
+        sources: config.sources,
+        state,
+      };
+    },
+  };
+
+  return {
+    approvalAdapter,
+    workflowAdapter,
+    syncAdapter,
+  };
+}
+
 /**
  * Creates the hardened HTTP + SSE Executive Control Plane server.
  */
@@ -380,6 +731,7 @@ export function createControlPlaneServer(
   const kPath = options.knowledgeDb ?? knowledgeDbPath("project", cwd);
   const lPath = options.ledgerDb ?? ledgerDbPath();
   const kpiPath = options.kpiDb ?? kpiDbPath(cwd);
+  const wfPath = options.workflowsDb ?? workflowsDbPath(cwd);
 
   const auth = createControlPlaneAuth({
     cwd,
@@ -446,8 +798,36 @@ export function createControlPlaneServer(
     });
   }
 
+  const defaultAdapters = createDefaultControlPlaneAdapters({
+    cwd,
+    knowledgeDb: kPath,
+    ledgerDb: lPath,
+    workflowsDb: wfPath,
+    ...(options.workflowDeps ? { workflowDeps: options.workflowDeps } : {}),
+    ...(options.syncCallTool ? { syncCallTool: options.syncCallTool } : {}),
+    ...(options.syncMcpManager
+      ? { syncMcpManager: options.syncMcpManager }
+      : {}),
+    onEvent: broadcast,
+    onApproval: notifyApproval,
+  });
+
+  const usingDefaultApprovalAdapter = options.approvalAdapter === undefined;
+  const approvalAdapter: ApprovalControlAdapter | undefined =
+    options.approvalAdapter === undefined
+      ? defaultAdapters.approvalAdapter
+      : (options.approvalAdapter ?? undefined);
+  const workflowAdapter: WorkflowControlAdapter | undefined =
+    options.workflowAdapter === undefined
+      ? defaultAdapters.workflowAdapter
+      : (options.workflowAdapter ?? undefined);
+  const syncAdapter: SyncControlAdapter | undefined =
+    options.syncAdapter === undefined
+      ? defaultAdapters.syncAdapter
+      : (options.syncAdapter ?? undefined);
+
   const unsubscribeApprovals =
-    options.approvalAdapter?.subscribe?.((evt) => {
+    approvalAdapter?.subscribe?.((evt) => {
       notifyApproval(evt.type, evt.approval);
     }) ?? undefined;
 
@@ -819,14 +1199,14 @@ export function createControlPlaneServer(
           }
         }
 
-        const pendingApprovals = options.approvalAdapter
-          ? await options.approvalAdapter.list({
+        const pendingApprovals = approvalAdapter
+          ? await approvalAdapter.list({
               status: "pending",
               limit: 100,
             })
           : [];
-        const workflows = options.workflowAdapter
-          ? await options.workflowAdapter.listWorkflows()
+        const workflows = workflowAdapter
+          ? await workflowAdapter.listWorkflows()
           : [];
 
         sendJson(res, 200, {
@@ -845,15 +1225,15 @@ export function createControlPlaneServer(
             levers: scorecard.levers,
           },
           approvals: {
-            configured: Boolean(options.approvalAdapter),
+            configured: Boolean(approvalAdapter),
             pendingCount: pendingApprovals.length,
           },
           workflows: {
-            configured: Boolean(options.workflowAdapter),
+            configured: Boolean(workflowAdapter),
             count: workflows.length,
           },
           sync: {
-            configured: Boolean(options.syncAdapter),
+            configured: Boolean(syncAdapter),
           },
         });
         return;
@@ -1198,7 +1578,7 @@ export function createControlPlaneServer(
 
       // 13. Pluggable Slice 3 Approvals endpoints (/api/approvals & /api/approvals/decide)
       if (method === "GET" && url.pathname === "/api/approvals") {
-        if (!options.approvalAdapter) {
+        if (!approvalAdapter) {
           sendJson(res, 200, {
             configured: false,
             approvals: [],
@@ -1218,14 +1598,14 @@ export function createControlPlaneServer(
           ? Math.max(1, Math.min(Number.parseInt(limitParam, 10) || 50, 200))
           : 50;
 
-        const approvals = await options.approvalAdapter.list({
+        const approvals = await approvalAdapter.list({
           ...(statusFilter ? { status: statusFilter } : {}),
           limit,
         });
         const pendingList =
           statusFilter === "pending"
             ? approvals
-            : await options.approvalAdapter.list({
+            : await approvalAdapter.list({
                 status: "pending",
                 limit: 200,
               });
@@ -1263,7 +1643,7 @@ export function createControlPlaneServer(
           });
           return;
         }
-        if (!options.approvalAdapter) {
+        if (!approvalAdapter) {
           sendJson(res, 200, {
             ok: false,
             configured: false,
@@ -1273,7 +1653,7 @@ export function createControlPlaneServer(
           return;
         }
 
-        const updated = await options.approvalAdapter.decide({
+        const updated = await approvalAdapter.decide({
           approvalId,
           decision,
           decidedBy: trustedActor,
@@ -1287,25 +1667,27 @@ export function createControlPlaneServer(
           return;
         }
 
-        try {
-          const ledger = new ExecutionLedger(lPath);
+        if (!usingDefaultApprovalAdapter || !isLedgerEnabled()) {
           try {
-            ledger.record({
-              actor: trustedActor,
-              eventType: "approval",
-              ...(updated.toolName ? { toolName: updated.toolName } : {}),
-              decision,
-              metadata: {
-                approvalId: updated.id,
-                ...(updated.runId ? { runId: updated.runId } : {}),
-                ...(note ? { note } : {}),
-              },
-            });
-          } finally {
-            ledger.close();
+            const ledger = new ExecutionLedger(lPath);
+            try {
+              ledger.record({
+                actor: trustedActor,
+                eventType: "approval",
+                ...(updated.toolName ? { toolName: updated.toolName } : {}),
+                decision,
+                metadata: {
+                  approvalId: updated.id,
+                  ...(updated.runId ? { runId: updated.runId } : {}),
+                  ...(note ? { note } : {}),
+                },
+              });
+            } finally {
+              ledger.close();
+            }
+          } catch {
+            // Best-effort ledger audit logging
           }
-        } catch {
-          // Best-effort ledger audit logging
         }
 
         notifyApproval("approval.decided", updated);
@@ -1319,7 +1701,7 @@ export function createControlPlaneServer(
 
       // 14. Pluggable Slice 3 Workflows endpoints (/api/workflows & /api/workflows/run)
       if (method === "GET" && url.pathname === "/api/workflows") {
-        if (!options.workflowAdapter) {
+        if (!workflowAdapter) {
           sendJson(res, 200, {
             configured: false,
             workflows: [],
@@ -1327,9 +1709,9 @@ export function createControlPlaneServer(
           });
           return;
         }
-        const workflows = await options.workflowAdapter.listWorkflows();
-        const runs = options.workflowAdapter.listRuns
-          ? await options.workflowAdapter.listRuns({ limit: 25 })
+        const workflows = await workflowAdapter.listWorkflows();
+        const runs = workflowAdapter.listRuns
+          ? await workflowAdapter.listRuns({ limit: 25 })
           : [];
         sendJson(res, 200, {
           configured: true,
@@ -1347,7 +1729,7 @@ export function createControlPlaneServer(
           sendJson(res, 400, { ok: false, error: "workflowId is required." });
           return;
         }
-        if (!options.workflowAdapter) {
+        if (!workflowAdapter) {
           sendJson(res, 200, {
             ok: false,
             configured: false,
@@ -1363,7 +1745,7 @@ export function createControlPlaneServer(
             ? (body.vars as Record<string, unknown>)
             : undefined;
 
-        const run = await options.workflowAdapter.runWorkflow({
+        const run = await workflowAdapter.runWorkflow({
           workflowId,
           ...(vars ? { vars } : {}),
           triggeredBy: trustedActor,
@@ -1384,7 +1766,7 @@ export function createControlPlaneServer(
       // 15. Pluggable Slice 2 MCP Harvester endpoint (/api/sync/harvest)
       if (method === "POST" && url.pathname === "/api/sync/harvest") {
         const body = await readJsonBody(req);
-        if (!options.syncAdapter) {
+        if (!syncAdapter) {
           sendJson(res, 200, {
             ok: false,
             configured: false,
@@ -1398,7 +1780,7 @@ export function createControlPlaneServer(
             ? body.sourceId.trim()
             : undefined;
         const dryRun = body.dryRun === true;
-        const result = await options.syncAdapter.harvest({
+        const result = await syncAdapter.harvest({
           ...(sourceId ? { sourceId } : {}),
           dryRun,
           triggeredBy: trustedActor,

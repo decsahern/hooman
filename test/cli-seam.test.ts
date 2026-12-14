@@ -33,7 +33,17 @@ describe("modular Slice 1 CLI seam (knowledge, pack, hooks, policy)", () => {
     });
 
     const topNames = program.commands.map((c) => c.name());
-    expect(topNames).toEqual(["knowledge", "pack", "hooks", "policy"]);
+    expect(topNames).toEqual([
+      "knowledge",
+      "pack",
+      "hooks",
+      "policy",
+      "sync",
+      "workflow",
+      "approvals",
+      "cockpit",
+      "kpi",
+    ]);
 
     const subcommands = Object.fromEntries(
       program.commands.map((c) => [
@@ -45,6 +55,11 @@ describe("modular Slice 1 CLI seam (knowledge, pack, hooks, policy)", () => {
     expect(subcommands.pack).toEqual(["install", "list", "verify", "check"]);
     expect(subcommands.hooks).toEqual(["trust", "install-git", "scan-staged"]);
     expect(subcommands.policy).toEqual(["inspect", "validate", "check"]);
+    expect(subcommands.sync).toEqual(["harvest", "status"]);
+    expect(subcommands.workflow).toEqual(["list", "run", "runs", "resume"]);
+    expect(subcommands.approvals).toEqual(["list", "approve", "reject"]);
+    expect(subcommands.cockpit).toEqual([]);
+    expect(subcommands.kpi).toEqual(["scorecard", "record", "import-baseline"]);
   });
 
   it("executes compiled dist/cli.js end-to-end across policy, pack, hooks, and knowledge commands", () => {
@@ -75,6 +90,11 @@ describe("modular Slice 1 CLI seam (knowledge, pack, hooks, policy)", () => {
     expect(helpOut).toContain("pack");
     expect(helpOut).toContain("hooks");
     expect(helpOut).toContain("policy");
+    expect(helpOut).toContain("sync");
+    expect(helpOut).toContain("workflow");
+    expect(helpOut).toContain("approvals");
+    expect(helpOut).toContain("cockpit");
+    expect(helpOut).toContain("kpi");
 
     // 1. policy validate & policy check
     writeFileSync(
