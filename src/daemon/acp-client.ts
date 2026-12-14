@@ -18,6 +18,8 @@ import {
   type SessionNotification,
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
+  type SetSessionModeRequest,
+  type SetSessionModeResponse,
 } from "@agentclientprotocol/sdk";
 import { HOOMAN_X_DAEMON_ENV } from "../acp/meta/daemon.js";
 
@@ -58,8 +60,35 @@ export class AcpDaemonClient {
   #starting: Promise<ClientContext> | null = null;
   #agentInfo: InitializeResponse | undefined;
   #closed = false;
+  #sessionListeners = new Map<string, Set<AcpSessionUpdateHandler>>();
 
   public constructor(private readonly options: AcpDaemonClientOptions) {}
+
+  /**
+   * Subscribes to `session/update` notifications for a single `sessionId`
+   * (e.g. to accumulate streamed `agent_message_chunk` text for a Slack `@river` turn).
+   */
+  public subscribeSessionUpdates(
+    sessionId: string,
+    listener: AcpSessionUpdateHandler,
+  ): () => void {
+    let bucket = this.#sessionListeners.get(sessionId);
+    if (!bucket) {
+      bucket = new Set();
+      this.#sessionListeners.set(sessionId, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+      const current = this.#sessionListeners.get(sessionId);
+      if (!current) {
+        return;
+      }
+      current.delete(listener);
+      if (current.size === 0) {
+        this.#sessionListeners.delete(sessionId);
+      }
+    };
+  }
 
   public get agentCapabilities():
     InitializeResponse["agentCapabilities"] | undefined {
@@ -122,6 +151,12 @@ export class AcpDaemonClient {
       )
       .onNotification(methods.client.session.update, (ctx) => {
         this.options.onSessionUpdate(ctx.params);
+        const listeners = this.#sessionListeners.get(ctx.params.sessionId);
+        if (listeners) {
+          for (const listener of listeners) {
+            listener(ctx.params);
+          }
+        }
       });
 
     this.#connection = clientApp.connect(stream);
@@ -188,6 +223,13 @@ export class AcpDaemonClient {
     void this.#connection.agent
       .notify(methods.agent.session.cancel, { sessionId })
       .catch(() => undefined);
+  }
+
+  public async setSessionMode(
+    params: SetSessionModeRequest,
+  ): Promise<SetSessionModeResponse> {
+    const agent = await this.ensureStarted();
+    return agent.request(methods.agent.session.setMode, params);
   }
 
   public async setConfigOption(
